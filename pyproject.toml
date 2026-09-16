@@ -36,6 +36,7 @@ dependencies = [
     "weasyprint>=70.0",
     "django-environ>=0.14.0",
     "django-allauth[mfa,socialaccount]>=65.22",
+    "django-mcpz>=1.0.2",
 ]
 
 [tool.uv.sources]
