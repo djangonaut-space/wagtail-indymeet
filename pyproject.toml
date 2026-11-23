@@ -35,6 +35,8 @@ dependencies = [
     "django-crontask",
     "weasyprint>=70.0",
     "django-environ>=0.14.0",
+    "django-otp>=1.7",
+    "segno>=1.6",
 ]
 
 [tool.uv.sources]
