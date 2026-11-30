@@ -6,27 +6,45 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('home', '0075_session_exit_survey_url'),
+        ("home", "0075_session_exit_survey_url"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='session',
-            name='captain_results_notifications_sent_at',
-            field=models.DateTimeField(blank=True, help_text='Timestamp when captain application result notifications were queued for delivery.', null=True),
+            model_name="session",
+            name="captain_results_notifications_sent_at",
+            field=models.DateTimeField(
+                blank=True,
+                help_text="Timestamp when captain application result notifications were queued for delivery.",
+                null=True,
+            ),
         ),
         migrations.AddField(
-            model_name='session',
-            name='navigator_results_notifications_sent_at',
-            field=models.DateTimeField(blank=True, help_text='Timestamp when navigator application result notifications were queued for delivery.', null=True),
+            model_name="session",
+            name="navigator_results_notifications_sent_at",
+            field=models.DateTimeField(
+                blank=True,
+                help_text="Timestamp when navigator application result notifications were queued for delivery.",
+                null=True,
+            ),
         ),
         migrations.AddField(
-            model_name='survey',
-            name='role',
-            field=models.CharField(blank=True, choices=[('Volunteer', 'Volunteer')], help_text="Volunteer: the captain and navigator application, where applicants choose which roles they're applying for. Leave blank for Djangonaut applications and general surveys.", max_length=64, null=True),
+            model_name="survey",
+            name="role",
+            field=models.CharField(
+                blank=True,
+                choices=[("Volunteer", "Volunteer")],
+                help_text="Volunteer: the captain and navigator application, where applicants choose which roles they're applying for. Leave blank for Djangonaut applications and general surveys.",
+                max_length=64,
+                null=True,
+            ),
         ),
         migrations.AddConstraint(
-            model_name='survey',
-            constraint=models.UniqueConstraint(condition=models.Q(('role__isnull', False)), fields=('session', 'role'), name='unique_session_role_survey'),
+            model_name="survey",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("role__isnull", False)),
+                fields=("session", "role"),
+                name="unique_session_role_survey",
+            ),
         ),
     ]
