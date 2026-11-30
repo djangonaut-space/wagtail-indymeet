@@ -48,9 +48,6 @@ class UserQuestionResponseQuerySet(QuerySet):
         )
 
 
-EVERYONE_AUDIENCES = [constants.EventAudience.PUBLIC, constants.EventAudience.COMMUNITY]
-
-
 class EventQuerySet(QuerySet):
     def with_calendar_invites_sent_at(self):
         return self.annotate(calendar_invites_sent_at=Max("calendar_invites__sent_at"))
@@ -64,16 +61,30 @@ class EventQuerySet(QuerySet):
     def past(self):
         return self.filter(start_time__lte=timezone.now())
 
-    def visible_to_everyone(self):
-        """Public and community events."""
-        return self.filter(audience__in=EVERYONE_AUDIENCES)
+    def for_url(self, year: int, month: int, slug: str):
+        """Filter to the event at ``Event.get_absolute_url``."""
+        return self.filter(slug=slug, start_time__year=year, start_time__month=month)
+
+    def requires_login(self):
+        """Community and session events, which only logged in users can see."""
+        return self.exclude(audience=constants.EventAudience.PUBLIC)
 
     def for_user(self, user):
-        """Return events visible to the user; session events need a membership."""
+        """Return events visible to the user.
+
+        ``is_published`` only applies to public events. Community events
+        require any accepted membership, session events a membership in
+        that session.
+        """
+        public = Q(audience=constants.EventAudience.PUBLIC, is_published=True)
         if user.is_anonymous:
-            return self.visible_to_everyone()
+            return self.filter(public)
         return self.filter(
-            Q(audience__in=EVERYONE_AUDIENCES)
+            public
+            | Q(
+                Exists(user.session_memberships.accepted()),
+                audience=constants.EventAudience.COMMUNITY,
+            )
             | Q(
                 audience=constants.EventAudience.SESSION,
                 session__isnull=False,
@@ -132,6 +143,20 @@ class SessionQuerySet(QuerySet):
         """
         return self.exclude(discord_category_id="")
 
+    def ending_on(self, date: datetime.date) -> SessionQuerySet:
+        """Sessions whose last day is ``date``."""
+        return self.filter(end_date=date)
+
+    def without_exit_survey(self) -> SessionQuerySet:
+        """Sessions whose final email has no exit survey link yet."""
+        return self.filter(exit_survey_url="")
+
+    def final_emails_unsent(self) -> SessionQuerySet:
+        """Sessions where no member has been sent the final email yet."""
+        return self.exclude(
+            session_memberships__notification__final_email_sent_at__isnull=False
+        )
+
     def get_accepting_applications(self) -> Session | None:
         aoe_early_timezone = datetime.timezone(datetime.timedelta(hours=12))
         aoe_late_timezone = datetime.timezone(datetime.timedelta(hours=-12))
@@ -163,9 +188,21 @@ class SessionMembershipQuerySet(QuerySet):
         """Filter memberships for a specific session."""
         return self.filter(session=session)
 
+    def for_sessions(self, sessions: QuerySet) -> SessionMembershipQuerySet:
+        """Filter memberships for any of ``sessions``."""
+        return self.filter(session__in=sessions)
+
     def for_team(self, team):
         """Filter memberships for a specific team."""
         return self.filter(team=team)
+
+    def final_email_unsent(self) -> SessionMembershipQuerySet:
+        """Memberships that haven't been sent the end of session email."""
+        return self.exclude(notification__final_email_sent_at__isnull=False)
+
+    def final_email_recipients(self) -> SessionMembershipQuerySet:
+        """Accepted Djangonauts who haven't been sent the final email."""
+        return self.djangonauts().accepted().final_email_unsent()
 
     def djangonauts(self):
         """Filter to only Djangonauts."""
@@ -255,6 +292,18 @@ class SessionMembershipQuerySet(QuerySet):
             QuerySet of accepted SessionMembership objects for the user.
         """
         return self.filter(user=user).accepted()
+
+
+class SessionMembershipNotificationQuerySet(QuerySet):
+    def for_memberships(
+        self, memberships: QuerySet
+    ) -> SessionMembershipNotificationQuerySet:
+        """Filter notifications for any of ``memberships``."""
+        return self.filter(session_membership__in=memberships)
+
+    def final_email_unsent(self) -> SessionMembershipNotificationQuerySet:
+        """Notifications for members who haven't been sent the final email."""
+        return self.filter(final_email_sent_at__isnull=True)
 
 
 class UserSurveyResponseQuerySet(QuerySet):

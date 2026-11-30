@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import date, timedelta
 
 from django import forms
@@ -5,6 +6,7 @@ from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import transaction
 from django.db.models import (
     Count,
     Exists,
@@ -12,8 +14,8 @@ from django.db.models import (
     Max,
     OuterRef,
     Prefetch,
-    TextField,
     QuerySet,
+    TextField,
 )
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
@@ -32,6 +34,7 @@ from home import constants
 from home.integrations.discord.service import resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
 from home.services.github_stats import GitHubStatsCollector
+from home.tasks.event_notifications import queue_calendar_invite_batches
 from home.tasks.tutorial_evaluations import (
     evaluate_tutorial_submission_now,
     send_tutorial_reminder_now,
@@ -57,6 +60,7 @@ from .models import (
     ResourceLink,
     Session,
     SessionMembership,
+    SessionMembershipNotification,
     Survey,
     Team,
     Testimonial,
@@ -73,6 +77,7 @@ from .views.session_discord import (
 )
 from .views.session_notifications import (
     send_acceptance_reminders_view,
+    send_final_emails_view,
     send_officer_results_view,
     send_session_results_view,
     send_team_welcome_emails_view,
@@ -220,6 +225,7 @@ class EventAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     actions = [
         "copy_event",
         "send_calendar_invites",
+        "send_calendar_updates",
         preview_email.calendar_invite_email_action,
         "resync_event",
     ]
@@ -308,6 +314,15 @@ class EventAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         outcome to the user.
         """
         super().save_model(request, obj, form, change)
+        time_changed = change and {"start_time", "end_time"} & set(form.changed_data)
+        if time_changed and obj.calendar_invites.sent().exists():
+            self.message_user(
+                request,
+                "Calendar invites were already sent for this event. Use the "
+                '"Send time(s) changed calendar updates" action to update '
+                "their calendars.",
+                messages.WARNING,
+            )
         decision = dispatch_event_sync(obj)
         level = (
             messages.WARNING
@@ -412,6 +427,42 @@ class EventAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         }
         return render(request, "admin/send_calendar_invites_confirmation.html", context)
 
+    @admin.action(description="Send time(s) changed calendar updates")
+    def send_calendar_updates(
+        self, request: HttpRequest, queryset: QuerySet
+    ) -> HttpResponse | None:
+        """Email an updated invite to everyone already sent one.
+
+        Shows a confirmation page listing who will be emailed first; nothing
+        is queued until the user confirms.
+        """
+        if request.POST.get("apply"):
+            for event_id in queryset.values_list("pk", flat=True):
+                tasks.send_event_calendar_update.enqueue(event_id=event_id)
+            self.message_user(
+                request,
+                f"Emailing the new time for {queryset.count()} event(s).",
+                messages.SUCCESS,
+            )
+            return None
+
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "Confirm emailing the new time",
+            "events": [
+                {
+                    "event": event,
+                    "recipients": list(
+                        event.calendar_invites.sent().values_list("email", flat=True)
+                    ),
+                }
+                for event in queryset
+            ],
+            "opts": self.model._meta,
+            "action_checkbox_name": helpers.ACTION_CHECKBOX_NAME,
+        }
+        return render(request, "admin/send_calendar_updates_confirmation.html", context)
+
     @admin.action(description="Resync to Zoom and Discord")
     def resync_event(self, request, queryset) -> None:
         """Force a Zoom/Discord resync, updating events even if already synced.
@@ -486,9 +537,29 @@ class EventCalendarInviteAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     list_select_related = ("event", "user")
     readonly_fields = ("event", "user", "email", "sent_at", "created_at")
     ordering = ("-created_at",)
+    actions = ("resend_invites",)
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False
+
+    @admin.action(description="Resend selected invites")
+    def resend_invites(self, request: HttpRequest, queryset: QuerySet) -> None:
+        """Email the selected invites again, in BCC batches per event."""
+        invite_ids_by_event = defaultdict(list)
+        for event_id, invite_id in queryset.order_by("event_id", "pk").values_list(
+            "event_id", "pk"
+        ):
+            invite_ids_by_event[event_id].append(invite_id)
+
+        with transaction.atomic():
+            queryset.update(sent_at=None)
+            for invite_ids in invite_ids_by_event.values():
+                queue_calendar_invite_batches(invite_ids)
+
+        count = sum(len(ids) for ids in invite_ids_by_event.values())
+        self.message_user(
+            request, f"Resending {count} calendar invite(s).", messages.SUCCESS
+        )
 
 
 @admin.register(Project)
@@ -652,6 +723,7 @@ class SessionMembershipAdmin(ExportMixin, DescriptiveSearchMixin, admin.ModelAdm
         "discord_member",
         "accepted",
         "acceptance_deadline",
+        "final_email_sent_at",
     )
     list_filter = ("session", "role", "accepted", UserWithMembershipFilter)
     search_fields = (
@@ -666,13 +738,22 @@ class SessionMembershipAdmin(ExportMixin, DescriptiveSearchMixin, admin.ModelAdm
         "send_acceptance_emails_action",
         "find_best_availability_overlaps_action",
         "compare_availability_action",
+        "resend_final_email_action",
         preview_email.acceptance_email_action,
         preview_email.reminder_email_action,
+        preview_email.final_email_action,
     ]
 
     @admin.display(description="User Email", ordering="user__email")
     def user_email(self, obj: SessionMembership) -> str:
         return obj.user.email
+
+    @admin.display(
+        description="Final email sent", ordering="notification__final_email_sent_at"
+    )
+    def final_email_sent_at(self, obj: SessionMembership):
+        notification = getattr(obj, "notification", None)
+        return notification.final_email_sent_at if notification else None
 
     @admin.display(description="Navigator")
     def navigator(self, obj: SessionMembership) -> str:
@@ -718,7 +799,9 @@ class SessionMembershipAdmin(ExportMixin, DescriptiveSearchMixin, admin.ModelAdm
         return (
             super()
             .get_queryset(request)
-            .select_related("user__profile__discord_member", "session", "team")
+            .select_related(
+                "user__profile__discord_member", "session", "team", "notification"
+            )
             .prefetch_related("team__session_memberships__user")
             .for_admin_site(request.user)
         )
@@ -759,6 +842,26 @@ class SessionMembershipAdmin(ExportMixin, DescriptiveSearchMixin, admin.ModelAdm
         self.message_user(
             request,
             f"Successfully queued {queued_count} acceptance email(s).",
+            messages.SUCCESS,
+        )
+
+    @admin.action(description="Resend final email and certificate")
+    def resend_final_email_action(self, request, queryset):
+        """Send the final email again, e.g. after correcting someone's name.
+
+        Clearing the sent timestamp first lets the normal send task run again.
+        Only accepted Djangonauts receive it.
+        """
+        SessionMembershipNotification.objects.for_memberships(queryset).update(
+            final_email_sent_at=None
+        )
+        membership_ids = list(
+            queryset.final_email_recipients().values_list("id", flat=True)
+        )
+        tasks.schedule_final_emails.enqueue(membership_ids=membership_ids)
+        self.message_user(
+            request,
+            f"Queued {len(membership_ids)} final email(s).",
             messages.SUCCESS,
         )
 
@@ -891,6 +994,10 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 reverse("admin:session_send_team_welcome_emails", args=[obj.id]),
             ),
             (
+                "Send final emails",
+                reverse("admin:session_send_final_emails", args=[obj.id]),
+            ),
+            (
                 "Send navigator results (not chosen)",
                 reverse(
                     "admin:session_send_officer_results", args=[obj.id, "navigator"]
@@ -963,6 +1070,11 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 "<int:session_id>/send-team-welcome-emails/",
                 self.admin_site.admin_view(send_team_welcome_emails_view),
                 name="session_send_team_welcome_emails",
+            ),
+            path(
+                "<int:session_id>/send-final-emails/",
+                self.admin_site.admin_view(send_final_emails_view),
+                name="session_send_final_emails",
             ),
             path(
                 "<int:session_id>/send-officer-results/<slug:role_slug>/",
