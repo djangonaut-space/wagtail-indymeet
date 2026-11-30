@@ -19,7 +19,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from home import tasks
+from home import constants, tasks
 from home.forms import SendOfficerResultsForm, SendSessionResultsForm
 from home.models import (
     Session,
@@ -240,57 +240,52 @@ def send_officer_results_view(
     request: HttpRequest, session_id: int, role_slug: str
 ) -> HttpResponse:
     """
-    Admin view to send captain or navigator application results.
+    Admin view to send captain or navigator not-chosen notifications.
 
     Captains and navigators are selected at different points before a session,
-    so each role's results are sent separately. Applicants are the users who
-    responded to the session's survey for the role, and they're split into:
+    so each role's results are sent separately. Captains and navigators share the
+    volunteer survey, so applicants are the users who responded to the
+    session's survey for the role and ticked the role in its roles question.
 
-    - Selected: applicants with a SessionMembership for the role
-    - Not selected: applicants with no SessionMembership in the session. Those
-      interviewed for the role can optionally get a separate email.
-
-    Applicants who hold a different role in the session are left out, since
-    they're already taking part.
+    Only applicants with no SessionMembership in the session are emailed. Those
+    interviewed for the role can optionally get a separate email. Selected
+    officers are contacted directly by the organizers, and applicants who hold
+    a different role in the session are already taking part, so neither is
+    emailed.
     """
     role = OFFICER_ROLE_SLUGS.get(role_slug)
     if role is None:
         raise Http404("Unknown officer role.")
     session = get_object_or_404(Session, pk=session_id)
 
-    survey = Survey.objects.for_role(session, role).first()
+    survey = Survey.objects.volunteer_application(session).first()
     if survey is None:
         messages.error(
             request,
-            f"'{session.title}' has no {role} application survey. Set a survey's "
-            f"session and role to {role} first.",
+            f"'{session.title}' has no volunteer application survey. Set a survey's "
+            f"session and set its role to {constants.VOLUNTEER} first.",
         )
         return redirect("admin:home_session_changelist")
 
     applicant_responses = (
         UserSurveyResponse.objects.filter(survey=survey)
+        .applied_for_role(role)
         .select_related("user", "user__profile")
         .order_by("user__first_name", "user__email")
     )
-    members_by_user_id = {
-        membership.user_id: membership
-        for membership in SessionMembership.objects.for_session(session).select_related(
-            "user"
-        )
-    }
+    member_user_ids = set(
+        SessionMembership.objects.for_session(session).values_list("user_id", flat=True)
+    )
 
-    selected_memberships = []
     interviewed_users = []
     not_interviewed_users = []
     for response in applicant_responses:
-        membership = members_by_user_id.get(response.user_id)
-        if membership is None:
-            if response.user.profile.had_interview(role):
-                interviewed_users.append(response.user)
-            else:
-                not_interviewed_users.append(response.user)
-        elif membership.role == role:
-            selected_memberships.append(membership)
+        if response.user_id in member_user_ids:
+            continue
+        if response.user.profile.had_interview(role):
+            interviewed_users.append(response.user)
+        else:
+            not_interviewed_users.append(response.user)
 
     sent_at = session.officer_results_sent_at(role)
     already_sent = sent_at is not None
@@ -299,8 +294,6 @@ def send_officer_results_view(
         form = SendOfficerResultsForm(request.POST, already_sent=already_sent)
         if form.is_valid():
             send_interviewed_rejection = form.cleaned_data["send_interviewed_rejection"]
-            for membership in selected_memberships:
-                tasks.send_officer_accepted_email.enqueue(membership_id=membership.pk)
             for user in interviewed_users:
                 tasks.send_officer_rejected_email.enqueue(
                     user_id=user.pk,
@@ -322,8 +315,8 @@ def send_officer_results_view(
 
             messages.success(
                 request,
-                f"Successfully queued {len(selected_memberships)} selected and "
-                f"{len(interviewed_users) + len(not_interviewed_users)} not selected "
+                f"Successfully queued "
+                f"{len(interviewed_users) + len(not_interviewed_users)} not chosen "
                 f"{role} notifications for '{session.title}'.",
             )
             return redirect("admin:home_session_changelist")
@@ -336,7 +329,6 @@ def send_officer_results_view(
         "survey": survey,
         "form": form,
         "applicant_count": len(applicant_responses),
-        "selected_memberships": selected_memberships,
         "interviewed_users": interviewed_users,
         "not_interviewed_users": not_interviewed_users,
         "already_sent": already_sent,

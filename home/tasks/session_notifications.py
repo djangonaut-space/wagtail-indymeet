@@ -236,34 +236,6 @@ def send_membership_acceptance_email(membership_id: int) -> None:
 
 
 @task()
-def send_officer_accepted_email(membership_id: int) -> None:
-    """
-    Send a selection email to a captain or navigator.
-
-    Args:
-        membership_id: The ID of the officer's SessionMembership
-    """
-    membership = SessionMembership.objects.select_related("user", "session").get(
-        pk=membership_id
-    )
-
-    context = {
-        "user": membership.user,
-        "name": membership.user.first_name or membership.user.email,
-        "session": membership.session,
-        "membership": membership,
-        "role": membership.get_role_display(),
-    }
-
-    email.send(
-        from_email=settings.SESSIONS_FROM_EMAIL,
-        email_template="officer_accepted",
-        recipient_list=[membership.user.email],
-        context=context,
-    )
-
-
-@task()
 def send_officer_rejected_email(
     user_id: int, session_id: int, role: str, interviewed: bool
 ) -> None:

@@ -26,6 +26,7 @@ from accounts.models import CustomUser
 from home import constants
 from home.factories import (
     ProjectFactory,
+    QuestionFactory,
     SessionFactory,
     SurveyFactory,
     TeamFactory,
@@ -33,6 +34,7 @@ from home.factories import (
     OrganizerFactory,
 )
 from home.models import Session, SessionMembership, Survey, Team, UserSurveyResponse
+from home.models.survey import TypeField
 from django.contrib.gis.geos import Point
 from django.conf import settings
 from wagtail.coreutils import get_supported_content_language_variant
@@ -1294,3 +1296,69 @@ class TestHomePageAboutMenu:
         home_page.keyboard.press("Escape")
         expect(about).to_have_attribute("aria-expanded", "false")
         expect(menu_links[0]).to_be_hidden()
+
+
+class TestVolunteerSurveyInterviewSkip:
+    """Volunteers skip the questions for roles they passed the interview for."""
+
+    @pytest.fixture
+    def volunteer_survey(self, db) -> Survey:
+        survey = SurveyFactory.create(
+            name="Volunteer Application", role=constants.VOLUNTEER
+        )
+        survey.ensure_roles_question()
+        QuestionFactory.create(
+            survey=survey,
+            label="Why do you want to volunteer?",
+            type_field=TypeField.TEXT,
+            required=True,
+            ordering=1,
+        )
+        return survey
+
+    @pytest.fixture
+    def navigator_passed(self, db) -> CustomUser:
+        user = CustomUser.objects.create_user(
+            username="navigatorpassed",
+            email="navigatorpassed@example.com",
+            password="testpass123",
+        )
+        user.profile.email_confirmed = True
+        user.profile.passed_navigator_interview = True
+        user.profile.interested_in = [constants.NAVIGATOR]
+        user.profile.save()
+        return user
+
+    def test_questions_follow_selected_roles(
+        self, page: Page, volunteer_survey: Survey, navigator_passed: CustomUser
+    ):
+        page.goto(reverse("login"))
+        page.get_by_label("Username").fill(navigator_passed.username)
+        page.get_by_label("Password").fill("testpass123")
+        page.get_by_role("button", name="Login").click()
+        expect(page).not_to_have_url(re.compile(r"/login"))
+
+        page.goto(
+            reverse("survey_response_create", kwargs={"slug": volunteer_survey.slug})
+        )
+        navigator = page.get_by_role("checkbox", name="Navigator")
+        captain = page.get_by_role("checkbox", name="Captain")
+        motivation = page.get_by_text("Why do you want to volunteer?")
+        notice = page.get_by_test_id("interviewed-roles-notice")
+
+        expect(navigator).to_be_checked()
+        expect(motivation).to_be_hidden()
+        expect(notice).to_be_visible()
+
+        captain.check()
+        expect(motivation).to_be_visible()
+        expect(notice).to_be_hidden()
+
+        captain.uncheck()
+        expect(motivation).to_be_hidden()
+
+        page.get_by_role("button", name="Submit").click()
+        expect(page.get_by_text("Survey successfully saved!")).to_be_visible()
+        assert UserSurveyResponse.objects.filter(
+            user=navigator_passed, survey=volunteer_survey
+        ).exists()

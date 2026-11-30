@@ -312,6 +312,14 @@ class UserProfile(models.Model):
         """Whether the user was interviewed for an officer role, passed or not."""
         return getattr(self, self.INTERVIEW_FIELDS[role]) is not None
 
+    def passed_interview(self, role: str) -> bool:
+        """Whether the user passed the interview for a role.
+
+        Roles without an interview, such as Organizer, are never passed.
+        """
+        field_name = self.INTERVIEW_FIELDS.get(role)
+        return field_name is not None and getattr(self, field_name) is True
+
     def __str__(self):
         return self.user.username
 

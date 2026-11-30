@@ -37,7 +37,17 @@
               <ul>{{ form.non_field_errors.as_ul }}</ul>
             </div>
           {% endif %}
-          <form method="post">
+          <form method="post"
+                {% if form.skippable_field_names %}
+                  data-skip-state="{{ form.interviewed_role_skip_state }}"
+                  x-data="{
+                    ...JSON.parse($el.dataset.skipState),
+                    get skipQuestions() {
+                      return this.selectedRoles.length > 0
+                        && this.selectedRoles.every(role => this.interviewedRoles.includes(role));
+                    },
+                  }"
+                {% endif %}>
               {% if is_editing %}
                   <button type="submit" class="action-button mt-8 mb-4 block w-full">
                       {% trans "Submit" %}
@@ -45,7 +55,11 @@
               {% endif %}
               {% csrf_token %}
               {% for field in form %}
-                  <div class="p-8 mt-6 mb-0 space-y-4 rounded-lg shadow-md border border-gray-200 bg-white">
+                  <div class="p-8 mt-6 mb-0 space-y-4 rounded-lg shadow-md border border-gray-200 bg-white"
+                       {% if field.name in form.skippable_field_names %}
+                         x-show="!skipQuestions"
+                         {% if form.questions_skipped %}style="display: none;"{% endif %}
+                       {% endif %}>
                       <label for="{{ field.name }}" class="text-base font-medium">{{ field.label|linebreaksbr|urlize }}</label>
                       <p class="text-sm text-gray-500">{{ field.help_text|linebreaksbr|urlize }}</p>
                       <div class="mt-1">
@@ -57,6 +71,16 @@
                       </div>
                       <span class="text-sm text-red-400">{{ field.errors }}</span>
                   </div>
+                  {% if field.name == form.roles_field_name %}
+                    <div class="p-8 mt-6 mb-0 rounded-lg border border-gray-200 bg-gray-50"
+                         x-show="skipQuestions"
+                         {% if not form.questions_skipped %}style="display: none;"{% endif %}
+                         data-testid="interviewed-roles-notice">
+                      <p class="text-base">
+                        {% trans "You've already passed the interview for the roles you selected, so there are no other questions to answer. Submit to apply." %}
+                      </p>
+                    </div>
+                  {% endif %}
 
               {% endfor %}
 

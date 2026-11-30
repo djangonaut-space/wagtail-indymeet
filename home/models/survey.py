@@ -18,10 +18,7 @@ from home.models.base import BaseModel
 
 
 class Survey(BaseModel):
-    ROLES = (
-        (constants.CAPTAIN, _("Captain")),
-        (constants.NAVIGATOR, _("Navigator")),
-    )
+    ROLES = ((constants.VOLUNTEER, _("Volunteer")),)
 
     name = models.CharField(max_length=200)
     description = models.TextField(default="")
@@ -41,8 +38,9 @@ class Survey(BaseModel):
         null=True,
         blank=True,
         help_text=_(
-            "The volunteer role this survey is the application for. Leave blank "
-            "for Djangonaut applications and general surveys."
+            "Volunteer: the captain and navigator application, where applicants "
+            "choose which roles they're applying for. Leave blank for Djangonaut "
+            "applications and general surveys."
         ),
     )
 
@@ -51,7 +49,7 @@ class Survey(BaseModel):
     class Meta:
         constraints = [
             # Officer results look up a session's survey by role, so each
-            # role may only have one application survey per session.
+            # role may only have one survey per session.
             models.UniqueConstraint(
                 fields=["session", "role"],
                 condition=models.Q(role__isnull=False),
@@ -61,6 +59,35 @@ class Survey(BaseModel):
 
     def __str__(self):
         return self.name
+
+    def ensure_roles_question(self) -> "Question | None":
+        """Create or sync the question where applicants choose their roles.
+
+        Does nothing unless this is the volunteer survey. Otherwise the
+        question's choices are kept in step with ``constants.VOLUNTEER_ROLES``;
+        a new question is placed first.
+        """
+        if self.role != constants.VOLUNTEER:
+            return None
+        choices = ", ".join(constants.VOLUNTEER_ROLES)
+        question = self.questions.filter(
+            key=constants.VOLUNTEER_ROLES_QUESTION_KEY
+        ).first()
+        if question is None:
+            Question.bump_ordering(self.pk, 0)
+            return Question.objects.create(
+                survey=self,
+                label=constants.VOLUNTEER_ROLES_QUESTION_LABEL,
+                type_field=TypeField.MULTI_SELECT,
+                choices=choices,
+                required=True,
+                ordering=0,
+            )
+        if question.type_field != TypeField.MULTI_SELECT or question.choices != choices:
+            question.type_field = TypeField.MULTI_SELECT
+            question.choices = choices
+            question.save(update_fields=["type_field", "choices", "updated_at"])
+        return question
 
     def get_survey_response_url(self):
         return reverse("survey_response_create", kwargs={"slug": self.slug})

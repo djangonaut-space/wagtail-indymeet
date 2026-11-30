@@ -891,13 +891,13 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 reverse("admin:session_send_team_welcome_emails", args=[obj.id]),
             ),
             (
-                "Send navigator results",
+                "Send navigator results (not chosen)",
                 reverse(
                     "admin:session_send_officer_results", args=[obj.id, "navigator"]
                 ),
             ),
             (
-                "Send captain results",
+                "Send captain results (not chosen)",
                 reverse("admin:session_send_officer_results", args=[obj.id, "captain"]),
             ),
         ]
@@ -1301,6 +1301,10 @@ class QuestionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     model = Survey
     inlines = [QuestionInline]
+
+    def save_related(self, request, form, formsets, change) -> None:
+        super().save_related(request, form, formsets, change)
+        form.instance.ensure_roles_question()
 
     def save_formset(self, request, form, formset, change) -> None:
         if formset.model is not Question:

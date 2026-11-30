@@ -1,5 +1,6 @@
 from django.contrib.gis.geos import Point
 from django.db import models
+from django.utils.text import slugify
 
 DATE_INPUT_FORMAT = ["%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%d/%m/%y", "%d/%m/%Y"]
 DJANGONAUT = "Djangonaut"
@@ -7,6 +8,18 @@ CAPTAIN = "Captain"
 NAVIGATOR = "Navigator"
 ORGANIZER = "Organizer"
 ROLES = frozenset({DJANGONAUT, CAPTAIN, NAVIGATOR, ORGANIZER})
+
+# Survey.role for the captain/navigator application survey.
+VOLUNTEER = "Volunteer"
+VOLUNTEER_ROLES = (CAPTAIN, NAVIGATOR, ORGANIZER)
+
+
+# The volunteer survey asks applicants which roles they're applying for in
+# this question. It's found by key, which
+# Question.save() derives from the label, so the label must not be edited.
+# See Survey.ensure_roles_question().
+VOLUNTEER_ROLES_QUESTION_LABEL = "Which roles are you applying for?"
+VOLUNTEER_ROLES_QUESTION_KEY = slugify(VOLUNTEER_ROLES_QUESTION_LABEL)
 
 DEFAULT_AVAILABILITY_TIMEZONE = "UTC"
 

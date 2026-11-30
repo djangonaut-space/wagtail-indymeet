@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 from datetime import date
 
 from django import forms
@@ -67,11 +68,10 @@ def get_response_value(data: dict, question: Question) -> str:
     typically a cleaned_data.
     """
     field_name = to_field_name(question)
-    return (
-        ",".join(data[field_name])
-        if question.type_field == TypeField.MULTI_SELECT
-        else data[field_name]
-    )
+    if question.type_field == TypeField.MULTI_SELECT:
+        return ",".join(data[field_name])
+    value = data[field_name]
+    return "" if value is None else value
 
 
 class BaseSurveyForm(forms.Form):
@@ -221,6 +221,91 @@ class BaseSurveyForm(forms.Form):
                     ),
                 )
 
+        self._setup_interviewed_role_skip()
+
+    @property
+    def volunteer_roles_question(self) -> Question | None:
+        """The volunteer survey's roles question, or None for other surveys."""
+        if self.survey.role != constants.VOLUNTEER:
+            return None
+        return next(
+            (
+                question
+                for question in self.questions
+                if question.key == constants.VOLUNTEER_ROLES_QUESTION_KEY
+            ),
+            None,
+        )
+
+    def _setup_interviewed_role_skip(self) -> None:
+        """Let volunteers skip the questions for roles they passed the interview for.
+
+        Someone who passed the interview for every role they tick has already
+        been assessed, so only the roles question applies to them. The other
+        questions are hidden in the browser, and on submission they're made
+        optional and any values sent for them are discarded so a hidden
+        question can never block or leak into the response. Ticking a role
+        they haven't passed the interview for brings the questions back.
+        """
+        self.roles_field_name: str | None = None
+        self.interviewed_role_keys: list[str] = []
+        self.skippable_field_names: list[str] = []
+        roles_question = self.volunteer_roles_question
+        profile = getattr(self.user, "profile", None)
+        if roles_question is None or profile is None:
+            return
+        self.interviewed_role_keys = [
+            key
+            for key, label in make_choices(roles_question)
+            if profile.passed_interview(label)
+        ]
+        if not self.interviewed_role_keys:
+            return
+        self.roles_field_name = to_field_name(roles_question)
+        self.fields[self.roles_field_name].widget.attrs["x-model"] = "selectedRoles"
+        self.skippable_field_names = [
+            name for name in self.field_names if name != self.roles_field_name
+        ]
+        for name in self.skippable_field_names:
+            if self.fields[name].required:
+                # The browser won't submit a form with a hidden required input.
+                self.fields[name].widget.attrs["x-bind:required"] = "!skipQuestions"
+        if self.is_bound and self.questions_skipped:
+            self.data = self.data.copy()
+            for name in self.skippable_field_names:
+                self.fields[name].required = False
+                self.data.pop(name, None)
+
+    @property
+    def selected_role_keys(self) -> list[str]:
+        """The roles ticked in the submitted data, or ticked initially."""
+        if not self.roles_field_name:
+            return []
+        field = self.fields[self.roles_field_name]
+        if self.is_bound:
+            value = field.widget.value_from_datadict(
+                self.data, self.files, self.add_prefix(self.roles_field_name)
+            )
+        else:
+            value = field.initial
+        return list(value or [])
+
+    @property
+    def questions_skipped(self) -> bool:
+        """Whether every ticked role is one the user passed the interview for."""
+        selected = self.selected_role_keys
+        return bool(selected) and set(selected) <= set(self.interviewed_role_keys)
+
+    @property
+    def interviewed_role_skip_state(self) -> str:
+        """Alpine state for hiding the skippable questions as roles are ticked."""
+        return json.dumps(
+            {
+                "selectedRoles": self.selected_role_keys,
+                "interviewedRoles": self.interviewed_role_keys,
+            }
+        )
+
     def clean(self):
         cleaned_data = super().clean()
 
@@ -237,6 +322,24 @@ class BaseSurveyForm(forms.Form):
 
 
 class CreateUserSurveyResponseForm(BaseSurveyForm):
+    def __init__(self, *args, survey: Survey, user: CustomUser, **kwargs) -> None:
+        super().__init__(*args, survey=survey, user=user, **kwargs)
+        self._set_volunteer_roles_initial()
+
+    def _set_volunteer_roles_initial(self) -> None:
+        """Pre-tick the volunteer roles the user is interested in.
+
+        Applicants already say which roles they're interested in on their
+        profile, so a new volunteer survey response starts from those choices.
+        """
+        question = self.volunteer_roles_question
+        profile = getattr(self.user, "profile", None)
+        if question is None or profile is None:
+            return
+        interested_in = set(profile.interested_in)
+        self.fields[to_field_name(question)].initial = [
+            key for key, label in make_choices(question) if label in interested_in
+        ]
 
     def clean(self):
         cleaned_data = super().clean()

@@ -2,7 +2,7 @@
 {% load i18n %}
 
 {% block content %}
-<h1>Send {{ role }} Result Notifications - {{ session.title }}</h1>
+<h1>Send {{ role }} Not Chosen Notifications - {{ session.title }}</h1>
 
 {% if already_sent %}
 <div class="messagelist">
@@ -17,23 +17,14 @@
     <h2>Summary</h2>
     <p>Applicants are users who responded to <strong>{{ survey.name }}</strong>.</p>
     <ul>
-        <li><strong>Selected:</strong> {{ selected_memberships|length }} applicant(s) with a {{ role }} session membership</li>
         <li><strong>Not selected, interviewed:</strong> {{ interviewed_users|length }} applicant(s) interviewed for {{ role }}</li>
         <li><strong>Not selected, not interviewed:</strong> {{ not_interviewed_users|length }} applicant(s)</li>
     </ul>
     <p><strong>Total applicants:</strong> {{ applicant_count }}</p>
-    <p class="help">Applicants with a different role in this session are not emailed.</p>
+    <p class="help">Applicants with any role in this session are not emailed. Selected {{ role }}s are contacted directly.</p>
 </div>
 
 <div class="module">
-    <h2>Selected</h2>
-    <ul>
-        {% for membership in selected_memberships %}
-        <li>{{ membership.user.get_full_name|default:membership.user.email }} ({{ membership.user.email }})</li>
-        {% empty %}
-        <li>None</li>
-        {% endfor %}
-    </ul>
     <h2>Not selected, interviewed</h2>
     <ul>
         {% for user in interviewed_users %}
@@ -52,10 +43,10 @@
     </ul>
 </div>
 
-{% if not applicant_count %}
+{% if not interviewed_users and not not_interviewed_users %}
 <div class="messagelist">
     <div class="error">
-        No emails will be sent because nobody has responded to {{ survey.name }}.
+        No emails will be sent because every {{ role }} applicant to {{ survey.name }} has a role in this session.
     </div>
 </div>
 <p><a href="{% url 'admin:home_session_changelist' %}" class="button">Back to Session List</a></p>

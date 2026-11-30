@@ -260,6 +260,18 @@ class SessionMembershipQuerySet(QuerySet):
 class UserSurveyResponseQuerySet(QuerySet):
     """QuerySet for UserSurveyResponse with team formation filtering."""
 
+    def applied_for_role(self, role: str):
+        """Filter to responses whose roles question answer includes ``role``.
+
+        The volunteer survey covers several roles, so a response to it is only
+        an application for the roles the applicant ticked. Multi-select answers
+        are stored as comma-separated choice keys, e.g. ``"captain,navigator"``.
+        """
+        return self.filter(
+            userquestionresponse__question__key=constants.VOLUNTEER_ROLES_QUESTION_KEY,
+            userquestionresponse__value__regex=rf"(^|,){role.lower()}(,|$)",
+        )
+
     def for_admin_site(self, user):
         """Filter to only responses for surveys in sessions the user organizes."""
         if user.is_superuser:
@@ -599,9 +611,9 @@ class SurveyQuerySet(QuerySet):
             )
         )
 
-    def for_role(self, session, role: str):
-        """Filter to the session's application survey for a volunteer role."""
-        return self.filter(session=session, role=role)
+    def volunteer_application(self, session):
+        """Filter to the session's captain/navigator application survey."""
+        return self.filter(session=session, role=constants.VOLUNTEER)
 
 
 class TestimonialQuerySet(QuerySet):
