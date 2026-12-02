@@ -37,6 +37,7 @@ class UserQuestionResponseQuerySet(QuerySet):
 
         from home.models import SessionMembership
 
+        # Volunteer applications are private to superusers.
         return self.filter(
             Exists(
                 SessionMembership.objects.filter(
@@ -44,7 +45,8 @@ class UserQuestionResponseQuerySet(QuerySet):
                     user=user,
                     role=constants.ORGANIZER,
                 )
-            )
+            ),
+            user_survey_response__survey__volunteer_application_survey__isnull=True,
         )
 
 
@@ -316,6 +318,7 @@ class UserSurveyResponseQuerySet(QuerySet):
 
         from home.models import SessionMembership
 
+        # Volunteer applications are private to superusers.
         return self.filter(
             Exists(
                 SessionMembership.objects.filter(
@@ -323,7 +326,8 @@ class UserSurveyResponseQuerySet(QuerySet):
                     user=user,
                     role=constants.ORGANIZER,
                 )
-            )
+            ),
+            survey__volunteer_application_survey__isnull=True,
         )
 
     def for_survey(self, survey):
@@ -638,6 +642,7 @@ class SurveyQuerySet(QuerySet):
 
         from home.models import SessionMembership
 
+        # Volunteer application surveys are private to superusers.
         return self.filter(
             Exists(
                 SessionMembership.objects.filter(
@@ -645,7 +650,8 @@ class SurveyQuerySet(QuerySet):
                     user=user,
                     role=constants.ORGANIZER,
                 )
-            )
+            ),
+            volunteer_application_survey__isnull=True,
         )
 
 

@@ -11,12 +11,14 @@ from django.db.models import (
     Count,
     Exists,
     F,
+    IntegerField,
     Max,
     OuterRef,
     Prefetch,
     Q,
     QuerySet,
     TextField,
+    Value,
 )
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
@@ -1005,7 +1007,16 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     @admin.display(description="Form Teams")
     def form_teams(self, obj):
         href = reverse("admin:session_form_teams", kwargs={"session_id": obj.id})
-        return mark_safe(f'<a href="{href}">Form Teams</a>')
+        links = format_html('<a href="{}">Form Teams</a>', href)
+        # Only set for superusers, see get_queryset.
+        if obj.annotated_volunteer_survey_id:
+            applicants_href = reverse("admin:home_usersurveyresponse_changelist")
+            links += format_html(
+                '<br><a href="{}?survey__id__exact={}">Volunteer applicants</a>',
+                applicants_href,
+                obj.annotated_volunteer_survey_id,
+            )
+        return links
 
     @admin.display(description="GitHub Stats")
     def collect_stats(self, obj):
@@ -1207,7 +1218,17 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 
     def get_queryset(self, request):
         """Filter sessions to only those the user organizes."""
-        return super().get_queryset(request).for_admin_site(request.user)
+        volunteer_survey_id = (
+            F("volunteer_application_survey__survey_id")
+            if request.user.is_superuser
+            else Value(None, output_field=IntegerField())
+        )
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(annotated_volunteer_survey_id=volunteer_survey_id)
+            .for_admin_site(request.user)
+        )
 
 
 @admin.register(Announcement)
@@ -1931,6 +1952,7 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     ]
     list_display = [
         "survey_name",
+        "user_name",
         "user_email",
         "project_preferences",
         "created_at",
@@ -1983,22 +2005,42 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 annotated_survey_name=F("survey__name"),
                 annotated_user_email=F("user__email"),
             )
-            .select_related("survey__application_session")
+            .select_related("user", "survey__application_session")
             .prefetch_related(
                 Prefetch(
                     "user__project_preferences",
                     queryset=ProjectPreference.objects.select_related("project"),
                     to_attr="prefetched_project_preferences",
-                )
+                ),
+                "volunteer_role_applications",
             )
             .for_admin_site(request.user)
         )
 
+    def get_list_display(self, request: HttpRequest) -> list[str]:
+        """Only superusers can see volunteer responses, so only they need the roles."""
+        list_display = list(super().get_list_display(request))
+        if request.user.is_superuser:
+            list_display.insert(list_display.index("user_email") + 1, "volunteer_roles")
+        return list_display
+
     def survey_name(self, obj):
         return obj.annotated_survey_name
 
+    @admin.display(description="Name", ordering="user__first_name")
+    def user_name(self, obj) -> str:
+        return obj.user.get_full_name()
+
     def user_email(self, obj):
         return obj.annotated_user_email
+
+    @admin.display(description="Volunteer roles")
+    def volunteer_roles(self, obj) -> str:
+        """The roles the volunteer applied for, most preferred first."""
+        return ", ".join(
+            application.get_role_display()
+            for application in obj.volunteer_role_applications.all()
+        )
 
     @admin.display(description="Project Preferences")
     def project_preferences(self, obj):
@@ -2047,8 +2089,33 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         self._record_interview(request, queryset, constants.NAVIGATOR, False)
 
 
+class SuperuserOnlyAdminMixin:
+    """Hide a model from everyone but superusers, whatever their group permissions.
+
+    Volunteer applications and interviews are kept from session organizers, who
+    may be applying themselves.
+    """
+
+    def has_module_permission(self, request: HttpRequest) -> bool:
+        return request.user.is_superuser
+
+    def has_view_permission(self, request: HttpRequest, obj=None) -> bool:
+        return request.user.is_superuser
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return request.user.is_superuser
+
+    def has_change_permission(self, request: HttpRequest, obj=None) -> bool:
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request: HttpRequest, obj=None) -> bool:
+        return request.user.is_superuser
+
+
 @admin.register(VolunteerApplicationSurvey)
-class VolunteerApplicationSurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
+class VolunteerApplicationSurveyAdmin(
+    SuperuserOnlyAdminMixin, DescriptiveSearchMixin, admin.ModelAdmin
+):
     list_display = ("session", "survey")
     autocomplete_fields = ("survey",)
     list_select_related = ("session", "survey")
@@ -2056,7 +2123,7 @@ class VolunteerApplicationSurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 
 
 @admin.register(Interview)
-class InterviewAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
+class InterviewAdmin(SuperuserOnlyAdminMixin, DescriptiveSearchMixin, admin.ModelAdmin):
     list_display = ("user", "role", "passed", "interviewed_on")
     list_filter = ("role", "passed")
     list_select_related = ("user",)
