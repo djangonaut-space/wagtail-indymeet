@@ -52,6 +52,18 @@ class SessionViewTests(TestCase):
         self.assertNotContains(response, "Your email is not confirmed!")
         self.assertNotContains(response, "You may not be able to apply for sessions")
 
+    def test_session_list_no_application_target(self):
+        """A session with no survey or URL shows no Apply link, not one to None."""
+        SessionFactory.create(
+            application_start_date=datetime(2023, 10, 16).date(),
+            application_end_date=datetime(2023, 11, 15).date(),
+            application_url=None,
+        )
+
+        response = self.client.get(reverse("session_list"))
+
+        self.assertNotContains(response, 'href="None" target="_blank"')
+
     def test_session_list_email_not_confirmed(self):
         user = UserFactory.create(profile__email_confirmed=False)
         self.client.force_login(user)
