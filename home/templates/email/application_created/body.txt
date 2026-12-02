@@ -1,6 +1,6 @@
 Hello {{ user.first_name }},
 
-You have successfully submitted your application for {{ session.title }}. You can view and edit your responses at {{ response.get_full_url }}.
+You have successfully submitted your application for {{ session.title }}. You can view{% if response.is_editable %} and edit{% endif %} your responses at {{ response.get_full_url }}.
 
 Please be sure to set your availability at {{ availability.get_full_url }} too!
 

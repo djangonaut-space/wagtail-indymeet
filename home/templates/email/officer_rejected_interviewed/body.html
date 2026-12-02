@@ -4,11 +4,19 @@
 
 {% block before_cta %}
   <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
-    Thank you for taking the time to interview with us to be a <strong>{{ role }}</strong> for <strong>{{ session.title }}</strong>. After careful consideration, we aren't able to offer you a {{ role }} position this session.
+    Thank you for taking the time to interview with us to be a {{ role|lower }} for <strong>{{ session.title }}</strong>. We really appreciate the time you’ve spent with us and we enjoyed meeting you! ❤️
   </p>
 
   <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
-    Your interview is on record, so you won't need to interview for this role again when you apply for a future session. We hope you'll apply again! 🤗
+    Unfortunately because we have a limited capacity, we are unable to accept everyone, and at this time we’re moving forward with other people as {{ role|lower }}s for the upcoming session.
+  </p>
+
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    Your interview is on record, so you won’t need to interview to be a {{ role|lower }} again when you apply for a future session. We will keep your information on file for future sessions, in the case that a good team fit arises.
+  </p>
+
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    If you have ideas on how to integrate with Djangonaut Space in the future that goes beyond the {{ role }} role, please let us know. We’d love to support others who are working to contribute back to our community! 🚀
   </p>
 {% endblock before_cta %}
 

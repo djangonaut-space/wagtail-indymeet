@@ -29,7 +29,6 @@ from github import GithubException
 from import_export import fields, resources
 from import_export.admin import ExportMixin
 
-from accounts.models import UserProfile
 from home import constants
 from home.integrations.discord.service import resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
@@ -54,6 +53,7 @@ from .models import (
     Announcement,
     Event,
     EventCalendarInvite,
+    Interview,
     Project,
     ProjectPreference,
     Question,
@@ -66,6 +66,8 @@ from .models import (
     Testimonial,
     TutorialEvaluation,
     UserQuestionResponse,
+    VolunteerApplicationSurvey,
+    VolunteerRoleApplication,
     Waitlist,
 )
 from .models import UserSurveyResponse as UserSurveyResponseModel
@@ -949,8 +951,6 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "discord_category_id",
         "discord_announcements_channel_id",
         "discord_capnav_channel_id",
-        "navigator_results_notifications_sent_at",
-        "captain_results_notifications_sent_at",
     )
     actions = [
         "auto_allocate_teams_action",
@@ -982,6 +982,16 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     def email_actions(self, obj):
         actions = [
             (
+                "Send navigator results (not chosen)",
+                reverse(
+                    "admin:session_send_officer_results", args=[obj.id, "navigator"]
+                ),
+            ),
+            (
+                "Send captain results (not chosen)",
+                reverse("admin:session_send_officer_results", args=[obj.id, "captain"]),
+            ),
+            (
                 "Send application results",
                 reverse("admin:session_send_results", args=[obj.id]),
             ),
@@ -996,16 +1006,6 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
             (
                 "Send final emails",
                 reverse("admin:session_send_final_emails", args=[obj.id]),
-            ),
-            (
-                "Send navigator results (not chosen)",
-                reverse(
-                    "admin:session_send_officer_results", args=[obj.id, "navigator"]
-                ),
-            ),
-            (
-                "Send captain results (not chosen)",
-                reverse("admin:session_send_officer_results", args=[obj.id, "captain"]),
             ),
         ]
         return mark_safe(
@@ -1371,6 +1371,7 @@ class QuestionInline(admin.StackedInline):
         "ordering",
         "required",
         "sensitive",
+        "skip_for_interviewed",
         "type_field",
         "choices",
         "help_text",
@@ -1397,6 +1398,7 @@ class QuestionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "ordering",
         "required",
         "sensitive",
+        "skip_for_interviewed",
         "type_field",
         "choices",
         "help_text",
@@ -1413,10 +1415,6 @@ class QuestionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     model = Survey
     inlines = [QuestionInline]
-
-    def save_related(self, request, form, formsets, change) -> None:
-        super().save_related(request, form, formsets, change)
-        form.instance.ensure_roles_question()
 
     def save_formset(self, request, form, formset, change) -> None:
         if formset.model is not Question:
@@ -1438,7 +1436,6 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "editable",
         "deletable",
         "session",
-        "role",
     )
     readonly_fields = (
         "slug",
@@ -1449,13 +1446,12 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "name",
         "slug",
         "session",
-        "role",
         "question_count",
         "link",
         "responses",
         "latest_response",
     ]
-    list_filter = ["session", "role", "editable", "deletable", "created_at"]
+    list_filter = ["session", "editable", "deletable", "created_at"]
     search_fields = ["name", "description", "session__title"]
     actions = ["copy_survey", "export_to_csv_with_scorers", "import_from_csv"]
 
@@ -1887,6 +1883,13 @@ class SessionFilter(admin.SimpleListFilter):
         return queryset
 
 
+class VolunteerRoleApplicationInline(admin.TabularInline):
+    model = VolunteerRoleApplication
+    extra = 0
+    fields = ("preference", "role", "rejection_sent_at")
+    readonly_fields = ("rejection_sent_at",)
+
+
 @admin.register(UserSurveyResponseModel)
 class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     model = UserSurveyResponseModel
@@ -1911,7 +1914,11 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "user__first_name",
         "user__last_name",
     ]
-    inlines = [TutorialEvaluationInline, UserQuestionResponseInline]
+    inlines = [
+        VolunteerRoleApplicationInline,
+        TutorialEvaluationInline,
+        UserQuestionResponseInline,
+    ]
     actions = (
         "evaluate_tutorial_submission_action",
         "mark_passed_captain_interview",
@@ -1921,14 +1928,18 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     )
 
     def _record_interview(
-        self, request, queryset: QuerySet, field: str, passed: bool
+        self, request, queryset: QuerySet, role: str, passed: bool
     ) -> None:
-        updated = UserProfile.objects.filter(user__in=queryset.values("user")).update(
-            **{field: passed}
-        )
+        """Record the interview result for the users who wrote the selected responses."""
+        user_ids = set(queryset.values_list("user_id", flat=True))
+        for user_id in user_ids:
+            Interview.objects.update_or_create(
+                user_id=user_id, role=role, defaults={"passed": passed}
+            )
+        result = "passed" if passed else "not passed"
         self.message_user(
             request,
-            f"Updated {field.replace('_', ' ')} to {passed} for {updated} profile(s).",
+            f"Recorded {role} interview as {result} for {len(user_ids)} user(s).",
             messages.SUCCESS,
         )
 
@@ -1989,16 +2000,33 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 
     @admin.action(description="Record captain interview as passed")
     def mark_passed_captain_interview(self, request, queryset: QuerySet) -> None:
-        self._record_interview(request, queryset, "passed_captain_interview", True)
+        self._record_interview(request, queryset, constants.CAPTAIN, True)
 
     @admin.action(description="Record captain interview as not passed")
     def mark_failed_captain_interview(self, request, queryset: QuerySet) -> None:
-        self._record_interview(request, queryset, "passed_captain_interview", False)
+        self._record_interview(request, queryset, constants.CAPTAIN, False)
 
     @admin.action(description="Record navigator interview as passed")
     def mark_passed_navigator_interview(self, request, queryset: QuerySet) -> None:
-        self._record_interview(request, queryset, "passed_navigator_interview", True)
+        self._record_interview(request, queryset, constants.NAVIGATOR, True)
 
     @admin.action(description="Record navigator interview as not passed")
     def mark_failed_navigator_interview(self, request, queryset: QuerySet) -> None:
-        self._record_interview(request, queryset, "passed_navigator_interview", False)
+        self._record_interview(request, queryset, constants.NAVIGATOR, False)
+
+
+@admin.register(VolunteerApplicationSurvey)
+class VolunteerApplicationSurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
+    list_display = ("session", "survey")
+    autocomplete_fields = ("survey",)
+    list_select_related = ("session", "survey")
+    search_fields = ("session__title", "survey__name")
+
+
+@admin.register(Interview)
+class InterviewAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
+    list_display = ("user", "role", "passed", "interviewed_on")
+    list_filter = ("role", "passed")
+    list_select_related = ("user",)
+    autocomplete_fields = ("user",)
+    search_fields = ("user__email", "user__first_name", "user__last_name")

@@ -344,7 +344,7 @@ class SurveyAdminPermissionsTests(SessionOrganizerPermissionsTestMixin, TestCase
         request = self._create_mock_request(self.superuser)
         qs = self.model_admin.get_queryset(request)
 
-        self.assertEqual(qs.count(), 3)
+        self.assertEqual(qs.count(), Survey.objects.count())
         self.assertIn(self.organized_survey, qs)
         self.assertIn(self.other_survey, qs)
         self.assertIn(self.null_session_survey, qs)

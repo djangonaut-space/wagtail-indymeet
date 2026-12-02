@@ -13,7 +13,6 @@ from django.utils import timezone
 
 from home import constants
 from django.conf import settings
-from django.contrib.auth import get_user_model
 from django.urls import reverse
 from django_tasks import task
 
@@ -28,11 +27,10 @@ from home.models import (
     SessionMembership,
     Team,
     UserSurveyResponse,
+    VolunteerRoleApplication,
     Waitlist,
     SessionMembershipNotification,
 )
-
-User = get_user_model()
 
 
 @task()
@@ -254,39 +252,49 @@ def send_membership_acceptance_email(membership_id: int) -> None:
 
 
 @task()
-def send_officer_rejected_email(
-    user_id: int, session_id: int, role: str, interviewed: bool
-) -> None:
+def send_officer_rejected_email(volunteer_role_application_id: int) -> None:
     """
-    Send a not-selected email to a captain or navigator applicant.
+    Send a not-selected email for one role a volunteer applied for.
 
     Applicants who were interviewed for the role get a separate email that
-    acknowledges the interview.
+    acknowledges the interview. The application is locked while sending and
+    records when its email was sent, so a duplicate task does nothing.
 
     Args:
-        user_id: The ID of the applicant
-        session_id: The ID of the Session
-        role: The officer role applied for (constants.CAPTAIN or constants.NAVIGATOR)
-        interviewed: Whether to send the email for interviewed applicants
+        volunteer_role_application_id: The ID of the VolunteerRoleApplication
     """
-    session = Session.objects.get(pk=session_id)
-    user = User.objects.get(pk=user_id)
+    with transaction.atomic():
+        application = (
+            VolunteerRoleApplication.objects.select_for_update(of=("self",))
+            .select_related("response__user")
+            .with_interviewed()
+            .get(pk=volunteer_role_application_id)
+        )
+        if application.rejection_sent_at:
+            return
+        user = application.response.user
+        session = Session.objects.get(
+            volunteer_application_survey__survey_id=application.response.survey_id
+        )
 
-    context = {
-        "user": user,
-        "name": user.first_name or user.email,
-        "session": session,
-        "role": role,
-    }
+        email.send(
+            from_email=settings.SESSIONS_FROM_EMAIL,
+            email_template=(
+                "officer_rejected_interviewed"
+                if application.interviewed
+                else "officer_rejected"
+            ),
+            recipient_list=[user.email],
+            context={
+                "user": user,
+                "name": user.first_name or user.email,
+                "session": session,
+                "role": application.role,
+            },
+        )
 
-    email.send(
-        from_email=settings.SESSIONS_FROM_EMAIL,
-        email_template=(
-            "officer_rejected_interviewed" if interviewed else "officer_rejected"
-        ),
-        recipient_list=[user.email],
-        context=context,
-    )
+        application.rejection_sent_at = timezone.now()
+        application.save(update_fields=["rejection_sent_at", "updated_at"])
 
 
 @task()

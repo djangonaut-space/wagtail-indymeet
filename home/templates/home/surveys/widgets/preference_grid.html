@@ -1,0 +1,28 @@
+{% load i18n %}
+<table class="mt-1 text-sm" data-testid="preference-grid">
+  <thead>
+    <tr>
+      <th scope="col" class="pr-6 text-left font-medium"><span class="sr-only">{% translate "Choice" %}</span></th>
+      {% for header in widget.headers %}
+        <th scope="col" class="px-4 font-medium">{{ header }}</th>
+      {% endfor %}
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in widget.rows %}
+      <tr>
+        <th scope="row" class="py-2 pr-6 text-left font-medium">{{ row.label }}</th>
+        {% for cell in row.cells %}
+          <td class="px-4 py-2 text-center">
+            {% if cell.option %}
+              <label>
+                <span class="sr-only">{{ row.label }}, {{ cell.preference }}</span>
+                {% include "django/forms/widgets/input.html" with widget=cell.option %}
+              </label>
+            {% endif %}
+          </td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>

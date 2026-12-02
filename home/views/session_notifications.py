@@ -6,7 +6,7 @@ Provides admin interfaces for:
 - Sending acceptance reminder emails
 - Sending team welcome emails
 - Sending final emails and certificates the scheduled task missed
-- Sending captain and navigator application results
+- Sending captain and navigator not-selected emails
 
 Email sending is handled asynchronously via background tasks.
 """
@@ -20,19 +20,19 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from home import constants, tasks
-from home.forms import SendOfficerResultsForm, SendSessionResultsForm
+from home import tasks
+from home.forms import SendSessionResultsForm
 from home.models import (
+    Interview,
     Session,
     SessionMembership,
-    Survey,
     UserSurveyResponse,
+    VolunteerApplicationSurvey,
+    VolunteerRoleApplication,
     Waitlist,
 )
 
-OFFICER_ROLE_SLUGS = {
-    role.lower(): role for role in Session.OFFICER_RESULTS_SENT_AT_FIELDS
-}
+OFFICER_ROLE_SLUGS = {role.lower(): role for role, label in Interview.ROLES}
 
 
 @staff_member_required
@@ -281,99 +281,73 @@ def send_officer_results_view(
     request: HttpRequest, session_id: int, role_slug: str
 ) -> HttpResponse:
     """
-    Admin view to send captain or navigator not-chosen notifications.
+    Admin view to send captain or navigator not-selected emails.
 
     Captains and navigators are selected at different points before a session,
-    so each role's results are sent separately. Captains and navigators share the
-    volunteer survey, so applicants are the users who responded to the
-    session's survey for the role and ticked the role in its roles question.
-
-    Only applicants with no SessionMembership in the session are emailed. Those
-    interviewed for the role can optionally get a separate email. Selected
-    officers are contacted directly by the organizers, and applicants who hold
-    a different role in the session are already taking part, so neither is
-    emailed.
+    so each role's results are sent separately. Applicants with any membership
+    in the session were selected (possibly for another role) and aren't
+    emailed. Each application records when its email was sent, so sending
+    again only reaches applicants who haven't been emailed yet.
     """
     role = OFFICER_ROLE_SLUGS.get(role_slug)
     if role is None:
         raise Http404("Unknown officer role.")
-    session = get_object_or_404(Session, pk=session_id)
-
-    survey = Survey.objects.volunteer_application(session).first()
-    if survey is None:
+    session = get_object_or_404(
+        Session.objects.select_related("volunteer_application_survey__survey"),
+        pk=session_id,
+    )
+    try:
+        volunteer_application_survey = session.volunteer_application_survey
+    except VolunteerApplicationSurvey.DoesNotExist:
         messages.error(
             request,
-            f"'{session.title}' has no volunteer application survey. Set a survey's "
-            f"session and set its role to {constants.VOLUNTEER} first.",
+            f"'{session.title}' has no volunteer application survey. Create one "
+            "that links the session to its volunteer survey first.",
         )
         return redirect("admin:home_session_changelist")
 
-    applicant_responses = (
-        UserSurveyResponse.objects.filter(survey=survey)
-        .applied_for_role(role)
-        .select_related("user", "user__profile")
-        .order_by("user__first_name", "user__email")
+    applications = VolunteerRoleApplication.objects.for_session(session).filter(
+        role=role
     )
-    member_user_ids = set(
-        SessionMembership.objects.for_session(session).values_list("user_id", flat=True)
+    not_selected = applications.not_selected()
+    unsent = list(
+        not_selected.rejection_unsent()
+        .with_interviewed()
+        .select_related("response__user")
+        .order_by("response__user__first_name", "response__user__email")
     )
-
-    interviewed_users = []
-    not_interviewed_users = []
-    for response in applicant_responses:
-        if response.user_id in member_user_ids:
-            continue
-        if response.user.profile.had_interview(role):
-            interviewed_users.append(response.user)
-        else:
-            not_interviewed_users.append(response.user)
-
-    sent_at = session.officer_results_sent_at(role)
-    already_sent = sent_at is not None
 
     if request.method == "POST":
-        form = SendOfficerResultsForm(request.POST, already_sent=already_sent)
-        if form.is_valid():
-            send_interviewed_rejection = form.cleaned_data["send_interviewed_rejection"]
-            for user in interviewed_users:
-                tasks.send_officer_rejected_email.enqueue(
-                    user_id=user.pk,
-                    session_id=session.pk,
-                    role=role,
-                    interviewed=send_interviewed_rejection,
-                )
-            for user in not_interviewed_users:
-                tasks.send_officer_rejected_email.enqueue(
-                    user_id=user.pk,
-                    session_id=session.pk,
-                    role=role,
-                    interviewed=False,
-                )
-
-            sent_at_field = Session.OFFICER_RESULTS_SENT_AT_FIELDS[role]
-            setattr(session, sent_at_field, timezone.now())
-            session.save(update_fields=[sent_at_field])
-
-            messages.success(
-                request,
-                f"Successfully queued "
-                f"{len(interviewed_users) + len(not_interviewed_users)} not chosen "
-                f"{role} notifications for '{session.title}'.",
+        for application in unsent:
+            tasks.send_officer_rejected_email.enqueue(
+                volunteer_role_application_id=application.pk
             )
-            return redirect("admin:home_session_changelist")
-    else:
-        form = SendOfficerResultsForm(already_sent=already_sent)
+
+        messages.success(
+            request,
+            f"Successfully queued {len(unsent)} not selected {role} "
+            f"notification(s) for '{session.title}'.",
+        )
+        return redirect("admin:home_session_changelist")
 
     context = {
         "session": session,
         "role": role,
-        "survey": survey,
-        "form": form,
-        "applicant_count": len(applicant_responses),
-        "interviewed_users": interviewed_users,
-        "not_interviewed_users": not_interviewed_users,
-        "already_sent": already_sent,
-        "sent_at": sent_at,
+        "survey": volunteer_application_survey.survey,
+        "applicant_count": applications.count(),
+        "already_notified_count": not_selected.filter(
+            rejection_sent_at__isnull=False
+        ).count(),
+        "interviewed_users": [
+            application.response.user
+            for application in unsent
+            if application.interviewed
+        ],
+        "not_interviewed_users": [
+            application.response.user
+            for application in unsent
+            if not application.interviewed
+        ],
         "opts": Session._meta,
         "site_title": "Django site admin",
         "site_header": "Django administration",

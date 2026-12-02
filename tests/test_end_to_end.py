@@ -25,6 +25,7 @@ from accounts.factories import UserFactory, UserAvailabilityFactory
 from accounts.models import CustomUser
 from home import constants
 from home.factories import (
+    InterviewFactory,
     ProjectFactory,
     QuestionFactory,
     SessionFactory,
@@ -32,6 +33,7 @@ from home.factories import (
     TeamFactory,
     UserSurveyResponseFactory,
     OrganizerFactory,
+    VolunteerApplicationSurveyFactory,
 )
 from home.models import Session, SessionMembership, Survey, Team, UserSurveyResponse
 from home.models.survey import TypeField
@@ -1282,15 +1284,15 @@ class TestVolunteerSurveyInterviewSkip:
 
     @pytest.fixture
     def volunteer_survey(self, db) -> Survey:
-        survey = SurveyFactory.create(
-            name="Volunteer Application", role=constants.VOLUNTEER
-        )
-        survey.ensure_roles_question()
+        survey = VolunteerApplicationSurveyFactory.create(
+            survey__name="Volunteer Application"
+        ).survey
         QuestionFactory.create(
             survey=survey,
             label="Why do you want to volunteer?",
             type_field=TypeField.TEXT,
             required=True,
+            skip_for_interviewed=True,
             ordering=1,
         )
         return survey
@@ -1303,9 +1305,9 @@ class TestVolunteerSurveyInterviewSkip:
             password="testpass123",
         )
         user.profile.email_confirmed = True
-        user.profile.passed_navigator_interview = True
         user.profile.interested_in = [constants.NAVIGATOR]
         user.profile.save()
+        InterviewFactory.create(user=user, role=constants.NAVIGATOR)
         return user
 
     def test_questions_follow_selected_roles(
@@ -1320,24 +1322,38 @@ class TestVolunteerSurveyInterviewSkip:
         page.goto(
             reverse("survey_response_create", kwargs={"slug": volunteer_survey.slug})
         )
-        navigator = page.get_by_role("checkbox", name="Navigator")
-        captain = page.get_by_role("checkbox", name="Captain")
+        # Every preference lists the same roles, so pick radios by name and value.
+        first_navigator = page.locator(
+            'input[name="volunteer_roles_1"][value="Navigator"]'
+        )
+        second_captain = page.locator(
+            'input[name="volunteer_roles_2"][value="Captain"]'
+        )
+        second_none = page.locator('input[name="volunteer_roles_2"][value=""]')
         motivation = page.get_by_text("Why do you want to volunteer?")
         notice = page.get_by_test_id("interviewed-roles-notice")
 
-        expect(navigator).to_be_checked()
-        expect(motivation).to_be_hidden()
-        expect(notice).to_be_visible()
-
-        captain.check()
+        expect(first_navigator).not_to_be_checked()
+        expect(second_none).to_be_checked()
         expect(motivation).to_be_visible()
         expect(notice).to_be_hidden()
 
-        captain.uncheck()
+        first_navigator.check()
+        expect(motivation).to_be_hidden()
+        expect(notice).to_be_visible()
+
+        second_captain.check()
+        expect(motivation).to_be_visible()
+        expect(notice).to_be_hidden()
+
+        second_none.check()
         expect(motivation).to_be_hidden()
 
         page.get_by_role("button", name="Submit").click()
         expect(page.get_by_text("Survey successfully saved!")).to_be_visible()
-        assert UserSurveyResponse.objects.filter(
+        response = UserSurveyResponse.objects.get(
             user=navigator_passed, survey=volunteer_survey
-        ).exists()
+        )
+        assert list(
+            response.volunteer_role_applications.values_list("role", "preference")
+        ) == [(constants.NAVIGATOR, 1)]

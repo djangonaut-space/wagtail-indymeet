@@ -309,18 +309,6 @@ class SessionMembershipNotificationQuerySet(QuerySet):
 class UserSurveyResponseQuerySet(QuerySet):
     """QuerySet for UserSurveyResponse with team formation filtering."""
 
-    def applied_for_role(self, role: str):
-        """Filter to responses whose roles question answer includes ``role``.
-
-        The volunteer survey covers several roles, so a response to it is only
-        an application for the roles the applicant ticked. Multi-select answers
-        are stored as comma-separated choice keys, e.g. ``"captain,navigator"``.
-        """
-        return self.filter(
-            userquestionresponse__question__key=constants.VOLUNTEER_ROLES_QUESTION_KEY,
-            userquestionresponse__value__regex=rf"(^|,){role.lower()}(,|$)",
-        )
-
     def for_admin_site(self, user):
         """Filter to only responses for surveys in sessions the user organizes."""
         if user.is_superuser:
@@ -660,9 +648,49 @@ class SurveyQuerySet(QuerySet):
             )
         )
 
-    def volunteer_application(self, session):
-        """Filter to the session's captain/navigator application survey."""
-        return self.filter(session=session, role=constants.VOLUNTEER)
+
+class VolunteerRoleApplicationQuerySet(QuerySet):
+    """QuerySet for the roles volunteers applied for."""
+
+    def for_session(self, session) -> VolunteerRoleApplicationQuerySet:
+        """Filter to applications made through the session's volunteer application survey."""
+        return self.filter(
+            response__survey__volunteer_application_survey__session=session
+        )
+
+    def not_selected(self) -> VolunteerRoleApplicationQuerySet:
+        """Exclude applicants who have any membership in the session.
+
+        Someone given a different role than the one they applied for is still
+        taking part in the session, so they aren't treated as rejected.
+        """
+        from home.models import SessionMembership
+
+        return self.exclude(
+            Exists(
+                SessionMembership.objects.filter(
+                    session=OuterRef(
+                        "response__survey__volunteer_application_survey__session"
+                    ),
+                    user=OuterRef("response__user"),
+                )
+            )
+        )
+
+    def rejection_unsent(self) -> VolunteerRoleApplicationQuerySet:
+        return self.filter(rejection_sent_at__isnull=True)
+
+    def with_interviewed(self) -> VolunteerRoleApplicationQuerySet:
+        """Annotate whether the applicant was interviewed for the role, passed or not."""
+        from home.models import Interview
+
+        return self.annotate(
+            interviewed=Exists(
+                Interview.objects.filter(
+                    user=OuterRef("response__user"), role=OuterRef("role")
+                )
+            )
+        )
 
 
 class TestimonialQuerySet(QuerySet):

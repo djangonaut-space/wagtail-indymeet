@@ -8,9 +8,10 @@ from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import RequestFactory, TestCase
 
 from accounts.factories import UserFactory
+from home import constants
 from home.admin import UserSurveyResponseAdmin
 from home.factories import SurveyFactory, UserSurveyResponseFactory
-from home.models import UserSurveyResponse
+from home.models import Interview, UserSurveyResponse
 
 
 class UserSurveyResponseAdminActionsTests(TestCase):
@@ -85,37 +86,34 @@ class UserSurveyResponseAdminInterviewActionsTests(TestCase):
         setattr(request, "_messages", FallbackStorage(request))
         return request
 
-    def test_record_interview_actions_update_selected_users_profiles(self):
-        """Each action sets its flag only on profiles of the selected responses."""
+    def test_record_interview_actions(self):
+        """Each action records the result only for the selected responses' users."""
         cases = [
-            ("mark_passed_captain_interview", "passed_captain_interview", True),
-            ("mark_failed_captain_interview", "passed_captain_interview", False),
-            ("mark_passed_navigator_interview", "passed_navigator_interview", True),
-            ("mark_failed_navigator_interview", "passed_navigator_interview", False),
+            ("mark_passed_captain_interview", constants.CAPTAIN, True),
+            ("mark_failed_captain_interview", constants.CAPTAIN, False),
+            ("mark_passed_navigator_interview", constants.NAVIGATOR, True),
+            ("mark_failed_navigator_interview", constants.NAVIGATOR, False),
         ]
-        for action, field, expected in cases:
+        for action, role, passed in cases:
             with self.subTest(action=action):
                 request = self._get_request()
                 queryset = UserSurveyResponse.objects.filter(id=self.response.id)
 
                 getattr(self.admin, action)(request, queryset)
 
-                profile = self.response.user.profile
-                other_profile = self.other_response.user.profile
-                profile.refresh_from_db()
-                other_profile.refresh_from_db()
-                self.assertIs(getattr(profile, field), expected)
-                self.assertIsNone(getattr(other_profile, field))
+                interview = Interview.objects.get(user=self.response.user, role=role)
+                self.assertIs(interview.passed, passed)
+                self.assertFalse(
+                    Interview.objects.filter(user=self.other_response.user).exists()
+                )
+                result = "passed" if passed else "not passed"
                 self.assertEqual(
                     [str(m) for m in request._messages],
-                    [
-                        f"Updated {field.replace('_', ' ')} to {expected} "
-                        "for 1 profile(s)."
-                    ],
+                    [f"Recorded {role} interview as {result} for 1 user(s)."],
                 )
 
-    def test_record_interview_counts_each_profile_once(self):
-        """Multiple responses from one user update and count a single profile."""
+    def test_record_interview_counts_each_user_once(self):
+        """Multiple responses from one user record and count a single interview."""
         second_survey = SurveyFactory(session=None)
         duplicate = UserSurveyResponseFactory(
             survey=second_survey, user=self.response.user
@@ -127,9 +125,10 @@ class UserSurveyResponseAdminInterviewActionsTests(TestCase):
 
         self.admin.mark_passed_captain_interview(request, queryset)
 
-        self.response.user.profile.refresh_from_db()
-        self.assertIs(self.response.user.profile.passed_captain_interview, True)
+        self.assertEqual(
+            Interview.objects.get(user=self.response.user).role, constants.CAPTAIN
+        )
         self.assertEqual(
             [str(m) for m in request._messages],
-            ["Updated passed captain interview to True for 1 profile(s)."],
+            ["Recorded Captain interview as passed for 1 user(s)."],
         )

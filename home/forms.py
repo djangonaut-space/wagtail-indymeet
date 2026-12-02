@@ -25,6 +25,7 @@ from accounts.models import DiscordMember
 from accounts.models import UserProfile
 from home import constants
 from home.models import (
+    Interview,
     Question,
     Team,
     SessionMembership,
@@ -32,11 +33,13 @@ from home.models import (
     Waitlist,
     Testimonial,
     Session,
+    VolunteerRoleApplication,
 )
 from home.models import Survey
 from home.models import TypeField
 from home.models import UserQuestionResponse
 from home.models import UserSurveyResponse
+from home.fields import PreferenceField
 from home.availability import (
     calculate_overlap,
     calculate_team_overlap,
@@ -68,10 +71,11 @@ def get_response_value(data: dict, question: Question) -> str:
     typically a cleaned_data.
     """
     field_name = to_field_name(question)
-    if question.type_field == TypeField.MULTI_SELECT:
-        return ",".join(data[field_name])
-    value = data[field_name]
-    return "" if value is None else value
+    return (
+        ",".join(data[field_name])
+        if question.type_field == TypeField.MULTI_SELECT
+        else data[field_name]
+    )
 
 
 class BaseSurveyForm(forms.Form):
@@ -221,91 +225,6 @@ class BaseSurveyForm(forms.Form):
                     ),
                 )
 
-        self._setup_interviewed_role_skip()
-
-    @property
-    def volunteer_roles_question(self) -> Question | None:
-        """The volunteer survey's roles question, or None for other surveys."""
-        if self.survey.role != constants.VOLUNTEER:
-            return None
-        return next(
-            (
-                question
-                for question in self.questions
-                if question.key == constants.VOLUNTEER_ROLES_QUESTION_KEY
-            ),
-            None,
-        )
-
-    def _setup_interviewed_role_skip(self) -> None:
-        """Let volunteers skip the questions for roles they passed the interview for.
-
-        Someone who passed the interview for every role they tick has already
-        been assessed, so only the roles question applies to them. The other
-        questions are hidden in the browser, and on submission they're made
-        optional and any values sent for them are discarded so a hidden
-        question can never block or leak into the response. Ticking a role
-        they haven't passed the interview for brings the questions back.
-        """
-        self.roles_field_name: str | None = None
-        self.interviewed_role_keys: list[str] = []
-        self.skippable_field_names: list[str] = []
-        roles_question = self.volunteer_roles_question
-        profile = getattr(self.user, "profile", None)
-        if roles_question is None or profile is None:
-            return
-        self.interviewed_role_keys = [
-            key
-            for key, label in make_choices(roles_question)
-            if profile.passed_interview(label)
-        ]
-        if not self.interviewed_role_keys:
-            return
-        self.roles_field_name = to_field_name(roles_question)
-        self.fields[self.roles_field_name].widget.attrs["x-model"] = "selectedRoles"
-        self.skippable_field_names = [
-            name for name in self.field_names if name != self.roles_field_name
-        ]
-        for name in self.skippable_field_names:
-            if self.fields[name].required:
-                # The browser won't submit a form with a hidden required input.
-                self.fields[name].widget.attrs["x-bind:required"] = "!skipQuestions"
-        if self.is_bound and self.questions_skipped:
-            self.data = self.data.copy()
-            for name in self.skippable_field_names:
-                self.fields[name].required = False
-                self.data.pop(name, None)
-
-    @property
-    def selected_role_keys(self) -> list[str]:
-        """The roles ticked in the submitted data, or ticked initially."""
-        if not self.roles_field_name:
-            return []
-        field = self.fields[self.roles_field_name]
-        if self.is_bound:
-            value = field.widget.value_from_datadict(
-                self.data, self.files, self.add_prefix(self.roles_field_name)
-            )
-        else:
-            value = field.initial
-        return list(value or [])
-
-    @property
-    def questions_skipped(self) -> bool:
-        """Whether every ticked role is one the user passed the interview for."""
-        selected = self.selected_role_keys
-        return bool(selected) and set(selected) <= set(self.interviewed_role_keys)
-
-    @property
-    def interviewed_role_skip_state(self) -> str:
-        """Alpine state for hiding the skippable questions as roles are ticked."""
-        return json.dumps(
-            {
-                "selectedRoles": self.selected_role_keys,
-                "interviewedRoles": self.interviewed_role_keys,
-            }
-        )
-
     def clean(self):
         cleaned_data = super().clean()
 
@@ -322,23 +241,100 @@ class BaseSurveyForm(forms.Form):
 
 
 class CreateUserSurveyResponseForm(BaseSurveyForm):
+    VOLUNTEER_ROLES_FIELD = "volunteer_roles"
+
     def __init__(self, *args, survey: Survey, user: CustomUser, **kwargs) -> None:
         super().__init__(*args, survey=survey, user=user, **kwargs)
-        self._set_volunteer_roles_initial()
+        self.interviewed_roles: list[str] = []
+        self.skippable_field_names: tuple[str, ...] = ()
+        if hasattr(survey, "volunteer_application_survey"):
+            self.fields[self.VOLUNTEER_ROLES_FIELD] = PreferenceField(
+                choices=VolunteerRoleApplication.ROLES,
+                preferences=VolunteerRoleApplication.Preference.choices,
+                label=_("Which roles are you applying for?"),
+                help_text=_(
+                    "Pick up to three roles in order of preference. "
+                    "Only a 1st choice is required."
+                ),
+            )
+            self.order_fields([self.VOLUNTEER_ROLES_FIELD])
+            self._setup_interviewed_skip()
 
-    def _set_volunteer_roles_initial(self) -> None:
-        """Pre-tick the volunteer roles the user is interested in.
+    @classmethod
+    def volunteer_roles_data(cls, roles: list[str]) -> dict[str, str]:
+        """Form data that picks ``roles`` in order of preference."""
+        return {
+            f"{cls.VOLUNTEER_ROLES_FIELD}_{preference}": role
+            for preference, role in enumerate(roles, start=1)
+        }
 
-        Applicants already say which roles they're interested in on their
-        profile, so a new volunteer survey response starts from those choices.
+    def _setup_interviewed_skip(self) -> None:
+        """Let volunteers skip questions marked ``skip_for_interviewed``.
+
+        This applies when they passed the interview for every role they pick.
+        The questions are hidden in the browser as roles change. On submission
+        they're made optional and their values dropped, so a hidden question
+        can't block the form or be saved.
         """
-        question = self.volunteer_roles_question
-        profile = getattr(self.user, "profile", None)
-        if question is None or profile is None:
+        self.interviewed_roles = list(
+            Interview.objects.filter(user=self.user, passed=True).values_list(
+                "role", flat=True
+            )
+        )
+        if not self.interviewed_roles:
             return
-        interested_in = set(profile.interested_in)
-        self.fields[to_field_name(question)].initial = [
-            key for key, label in make_choices(question) if label in interested_in
+        self.skippable_field_names = tuple(
+            to_field_name(question)
+            for question in self.questions
+            if question.skip_for_interviewed
+        )
+        if not self.skippable_field_names:
+            return
+        role_widgets = self.fields[self.VOLUNTEER_ROLES_FIELD].widget.widgets
+        for index, widget in enumerate(role_widgets):
+            widget.attrs["x-model"] = f"roles[{index}]"
+        for name in self.skippable_field_names:
+            if self.fields[name].required:
+                # The browser won't submit a form with a hidden required input.
+                self.fields[name].widget.attrs["x-bind:required"] = "!skipQuestions"
+        if self.is_bound and self.questions_skipped:
+            self.data = self.data.copy()
+            for name in self.skippable_field_names:
+                self.fields[name].required = False
+                self.data.pop(name, None)
+
+    def _picked_roles(self) -> list[str]:
+        """The role picked for each preference, in order, with "" for none."""
+        field = self.fields[self.VOLUNTEER_ROLES_FIELD]
+        return field.widget.decompress(self[self.VOLUNTEER_ROLES_FIELD].value())
+
+    @property
+    def questions_skipped(self) -> bool:
+        """Whether the skippable questions are hidden for the picked roles."""
+        if not self.skippable_field_names:
+            return False
+        picked = [role for role in self._picked_roles() if role]
+        return bool(picked) and set(picked) <= set(self.interviewed_roles)
+
+    @property
+    def interviewed_skip_state(self) -> str:
+        """Alpine state for hiding the skippable questions as roles are picked."""
+        return json.dumps(
+            {
+                "roles": self._picked_roles(),
+                "interviewedRoles": self.interviewed_roles,
+            }
+        )
+
+    @property
+    def answered_questions(self) -> list[Question]:
+        """The questions to save answers for, leaving out skipped ones."""
+        if not self.questions_skipped:
+            return list(self.questions)
+        return [
+            question
+            for question in self.questions
+            if to_field_name(question) not in self.skippable_field_names
         ]
 
     def clean(self):
@@ -366,13 +362,22 @@ class CreateUserSurveyResponseForm(BaseSurveyForm):
                 user_survey_response=user_survey_response,
                 value=get_response_value(cleaned_data, question),
             )
-            for question in self.questions
+            for question in self.answered_questions
         ]
         UserQuestionResponse.objects.bulk_create(
             question_responses,
             update_conflicts=True,
             update_fields=("value",),
             unique_fields=("question", "user_survey_response"),
+        )
+
+        VolunteerRoleApplication.objects.bulk_create(
+            VolunteerRoleApplication(
+                response=user_survey_response, role=role, preference=preference
+            )
+            for preference, role in enumerate(
+                cleaned_data.get(self.VOLUNTEER_ROLES_FIELD, []), start=1
+            )
         )
 
         # Save project preferences if provided and session exists
@@ -1319,44 +1324,6 @@ class SendSessionResultsForm(forms.Form):
         help_text=_("Number of days from now for the acceptance deadline"),
         widget=forms.NumberInput(attrs={"min": 1, "class": "form-control"}),
     )
-
-
-class SendOfficerResultsForm(forms.Form):
-    """
-    Form for sending captain or navigator application results.
-
-    Once a role's results have been sent, sending again requires explicit
-    confirmation so applicants don't receive duplicate emails by accident.
-    """
-
-    send_interviewed_rejection = forms.BooleanField(
-        required=False,
-        initial=True,
-        label=_("Send interviewed applicants a separate notification"),
-        help_text=_(
-            "Applicants who were interviewed for this role but not selected "
-            "receive a different email than those who weren't interviewed."
-        ),
-    )
-    confirm_resend = forms.BooleanField(
-        required=False,
-        label=_("Send again anyway"),
-        help_text=_("Results were already sent. Sending again duplicates emails."),
-    )
-
-    def __init__(self, *args, already_sent: bool = False, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.already_sent = already_sent
-        if not already_sent:
-            del self.fields["confirm_resend"]
-
-    def clean(self) -> dict:
-        cleaned_data = super().clean()
-        if self.already_sent and not cleaned_data.get("confirm_resend"):
-            raise forms.ValidationError(
-                _("These results were already sent. Confirm to send them again.")
-            )
-        return cleaned_data
 
 
 class MembershipAcceptanceForm(forms.Form):

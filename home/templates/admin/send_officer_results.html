@@ -4,24 +4,16 @@
 {% block content %}
 <h1>Send {{ role }} Not Chosen Notifications - {{ session.title }}</h1>
 
-{% if already_sent %}
-<div class="messagelist">
-    <div class="warning">
-        {{ role }} results notifications were already sent on {{ sent_at|date:"F d, Y \a\t g:i A" }}.
-        Sending again will result in duplicate emails.
-    </div>
-</div>
-{% endif %}
-
 <div class="module">
     <h2>Summary</h2>
-    <p>Applicants are users who responded to <strong>{{ survey.name }}</strong>.</p>
+    <p>Applicants are users who applied for {{ role }} in <strong>{{ survey.name }}</strong>.</p>
     <ul>
         <li><strong>Not selected, interviewed:</strong> {{ interviewed_users|length }} applicant(s) interviewed for {{ role }}</li>
         <li><strong>Not selected, not interviewed:</strong> {{ not_interviewed_users|length }} applicant(s)</li>
+        <li><strong>Already emailed:</strong> {{ already_notified_count }} applicant(s)</li>
     </ul>
     <p><strong>Total applicants:</strong> {{ applicant_count }}</p>
-    <p class="help">Applicants with any role in this session are not emailed. Selected {{ role }}s are contacted directly.</p>
+    <p class="help">Applicants with any role in this session are not emailed. Selected {{ role }}s are contacted directly. Applicants who were already emailed aren't emailed again. Interviewed applicants get an email that acknowledges their interview.</p>
 </div>
 
 <div class="module">
@@ -46,34 +38,13 @@
 {% if not interviewed_users and not not_interviewed_users %}
 <div class="messagelist">
     <div class="error">
-        No emails will be sent because every {{ role }} applicant to {{ survey.name }} has a role in this session.
+        No emails will be sent because every {{ role }} applicant to {{ survey.name }} has a role in this session or was already emailed.
     </div>
 </div>
 <p><a href="{% url 'admin:home_session_changelist' %}" class="button">Back to Session List</a></p>
 {% else %}
 <form method="post">
     {% csrf_token %}
-
-    {% if form.non_field_errors %}
-    <div class="messagelist">
-        <div class="error">
-            {{ form.non_field_errors }}
-        </div>
-    </div>
-    {% endif %}
-
-    {% for field in form %}
-    <div class="form-row{% if field.errors %} errors{% endif %}">
-        <div class="checkbox-row">
-            {{ field }}
-            <label for="{{ field.id_for_label }}" class="vCheckboxLabel">{{ field.label }}</label>
-            {% if field.help_text %}
-            <p class="help">{{ field.help_text }}</p>
-            {% endif %}
-            {{ field.errors }}
-        </div>
-    </div>
-    {% endfor %}
 
     <p><strong>Are you sure you want to send these notifications?</strong></p>
 
