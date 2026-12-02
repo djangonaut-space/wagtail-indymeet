@@ -212,9 +212,6 @@ EMAIL_BACKEND = os.getenv(
     # .env.docker if you want emails printed to the Docker logs instead.
     "django.core.mail.backends.locmem.EmailBackend",
 )
-# Used by home.email_backends.SubjectFileEmailBackend (set EMAIL_BACKEND to it
-# in .env to write each email to its own file instead of the console).
-EMAIL_FILE_PATH = os.getenv("EMAIL_FILE_PATH", os.path.join(BASE_DIR, "tmp", "emails"))
 
 # Used by the SMTP backend. In Docker these point at the Mailpit service.
 EMAIL_HOST = os.getenv("EMAIL_HOST", "localhost")
