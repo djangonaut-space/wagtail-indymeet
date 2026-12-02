@@ -14,6 +14,7 @@ from django.db.models import (
     Max,
     OuterRef,
     Prefetch,
+    Q,
     QuerySet,
     TextField,
 )
@@ -1746,12 +1747,11 @@ class TutorialEvaluationSessionFilter(admin.SimpleListFilter):
     parameter_name = "session"
 
     def lookups(self, request, model_admin):
-        sessions = (
+        return list(
             Session.objects.filter(application_survey__isnull=False)
             .order_by("-application_start_date")
-            .values("id", "title")
+            .values_list("id", "title")
         )
-        return list(sessions)
 
     def queryset(self, request, queryset):
         if self.value():
@@ -1894,18 +1894,24 @@ class SessionFilter(admin.SimpleListFilter):
     parameter_name = "session"
 
     def lookups(self, request, model_admin):
-        """Return list of sessions that have application surveys."""
-        sessions = (
-            Session.objects.filter(application_survey__isnull=False)
+        """Return the sessions that have a Djangonaut or volunteer application."""
+        return list(
+            Session.objects.filter(
+                Q(application_survey__isnull=False)
+                | Q(volunteer_application_survey__isnull=False)
+            )
+            .for_admin_site(request.user)
             .order_by("-application_start_date")
-            .values("id", "title")
+            .values_list("id", "title")
         )
-        return list(sessions)
 
     def queryset(self, request, queryset):
-        """Filter the queryset based on selected session."""
+        """Filter to responses to the session's Djangonaut or volunteer application."""
         if self.value():
-            return queryset.filter(survey__application_session__id=self.value())
+            return queryset.filter(
+                Q(survey__application_session__id=self.value())
+                | Q(survey__volunteer_application_survey__session_id=self.value())
+            )
         return queryset
 
 
