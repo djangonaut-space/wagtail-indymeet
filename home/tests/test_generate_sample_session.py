@@ -2,13 +2,20 @@
 
 from io import StringIO
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import TestCase
 from django.utils import timezone
 
 from accounts.factories import UserFactory
 from home import constants
-from home.models import Session, SessionMembership, Survey, UserSurveyResponse
+from home.factories import QuestionFactory, SurveyFactory
+from home.models import (
+    Session,
+    SessionMembership,
+    Survey,
+    TypeField,
+    UserSurveyResponse,
+)
 
 
 class GenerateSampleSessionTests(TestCase):
@@ -16,6 +23,28 @@ class GenerateSampleSessionTests(TestCase):
     def setUpTestData(cls):
         cls.superuser = UserFactory.create(is_staff=True, is_superuser=True)
         cls.date_str = timezone.now().date().strftime("%Y%m%d")
+        # Create the base surveys here rather than rely on the data migration's
+        # rows, which a TransactionTestCase elsewhere in the run may flush.
+        Survey.objects.filter(
+            slug__in=[
+                Survey.BASE_APPLICATION_SLUG,
+                Survey.BASE_VOLUNTEER_APPLICATION_SLUG,
+            ]
+        ).delete()
+        QuestionFactory.create(
+            survey=SurveyFactory.create(name="Base Application Survey")
+        )
+        volunteer = SurveyFactory.create(name="Base Volunteer Application")
+        QuestionFactory.create(survey=volunteer, type_field=TypeField.TEXT)
+        QuestionFactory.create(
+            survey=volunteer, type_field=TypeField.TEXT, skip_for_interviewed=True
+        )
+
+    def test_missing_base_volunteer_survey(self):
+        Survey.objects.filter(slug=Survey.BASE_VOLUNTEER_APPLICATION_SLUG).delete()
+
+        with self.assertRaisesMessage(CommandError, "base volunteer survey"):
+            call_command("generate_sample_session", stdout=StringIO())
 
     def generate(self) -> Session:
         call_command("generate_sample_session", stdout=StringIO())

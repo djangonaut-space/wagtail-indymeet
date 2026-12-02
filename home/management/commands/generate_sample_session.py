@@ -250,9 +250,15 @@ class Command(BaseCommand):
         )
         session.available_projects.add(project)
         self._add_organizer_membership(organizer, session)
-        for missing in session.copy_base_surveys():
+        missing = session.copy_base_surveys()
+        for slug in missing:
             self.stdout.write(
-                self.style.WARNING(f"No base survey '{missing}', so none was copied.")
+                self.style.WARNING(f"No base survey '{slug}', so none was copied.")
+            )
+        if Survey.BASE_VOLUNTEER_APPLICATION_SLUG in missing:
+            raise CommandError(
+                "The volunteer session needs the base volunteer survey, which "
+                "migration home.0077 creates."
             )
         volunteer_survey = session.volunteer_application_survey.survey
 
