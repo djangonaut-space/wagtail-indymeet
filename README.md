@@ -99,16 +99,16 @@ This is the web application for the Djangonaut Space mentoring program. The plat
    docker compose up --watch
    ```
 
-
 4. In a new terminal, run any setup commands you need such as
    ```sh
    docker compose exec django uv run python manage.py migrate
    docker compose exec django uv run python manage.py createsuperuser
+   docker compose exec django uv run python manage.py generate_sample_session
    ```
 
 5. Go to: http://127.0.0.1:8000/ and enjoy!
 
-5. Emails sent while developing are caught by Mailpit. Read them at
+6. Emails sent while developing are caught by Mailpit. Read them at
    http://localhost:8025 (or run `just mail`). See
    [docs/local-email.md](docs/local-email.md) for details.
 

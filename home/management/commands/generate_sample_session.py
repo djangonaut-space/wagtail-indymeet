@@ -1,30 +1,96 @@
 """
-Generate a sample session with a small set of participants for development testing.
+Generate sample sessions with a small set of participants for development testing.
 
 This command creates:
-- 1 session with basic configuration
-- 1 organizer membership for the first superuser
-- 2 djangonaut users with memberships
-- 1 navigator user with membership
-- 1 captain user with membership
+- 1 running session with a team:
+  - 1 organizer membership for the first superuser
+  - 2 djangonaut users with memberships
+  - 1 navigator user with membership
+  - 1 captain user with membership
+- 1 upcoming session that's collecting applications:
+  - Djangonaut and volunteer surveys copied from the base surveys
+  - volunteer applicants covering new, returning, failed and organizer
+    applicants, plus one volunteer who hasn't applied yet
+  - 1 applicant already selected as a navigator
 """
 
 from home import constants
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
 from accounts.models import CustomUser, UserAvailability
 from home.factories import SessionFactory, TeamFactory
-from home.models import Project, Session, SessionMembership, Team
+from home.forms import CreateUserSurveyResponseForm, make_choices, to_field_name
+from home.models import (
+    Interview,
+    Project,
+    Question,
+    Session,
+    SessionMembership,
+    Survey,
+    Team,
+    TypeField,
+)
+
+# (username suffix, first name, interested in, interviews as (role, passed),
+#  roles they rank in order, or None if they haven't applied)
+VOLUNTEER_APPLICANTS = [
+    (
+        "new",
+        "Newt",
+        [constants.NAVIGATOR],
+        [],
+        [constants.NAVIGATOR, constants.CAPTAIN],
+    ),
+    (
+        "returning_navigator",
+        "Rory",
+        [constants.NAVIGATOR],
+        [(constants.NAVIGATOR, True)],
+        [constants.NAVIGATOR],
+    ),
+    (
+        "returning_captain",
+        "Cam",
+        [constants.CAPTAIN],
+        [(constants.CAPTAIN, True)],
+        [constants.NAVIGATOR, constants.CAPTAIN],
+    ),
+    (
+        "failed_navigator",
+        "Fran",
+        [],
+        [(constants.NAVIGATOR, False)],
+        [constants.NAVIGATOR],
+    ),
+    (
+        "organizer",
+        "Ori",
+        [constants.ORGANIZER, constants.NAVIGATOR],
+        [],
+        [constants.ORGANIZER, constants.NAVIGATOR],
+    ),
+    (
+        "not_applied",
+        "Nia",
+        [constants.CAPTAIN, constants.NAVIGATOR],
+        [(constants.NAVIGATOR, True)],
+        None,
+    ),
+]
+SELECTED_NAVIGATOR = "returning_navigator"
 
 
 class Command(BaseCommand):
-    help = "Generate a sample session with 5 participants for development testing"
+    help = (
+        "Generate a running sample session and an upcoming one collecting "
+        "applications, for development testing"
+    )
 
     def handle(self, *args, **options):
         with transaction.atomic():
@@ -149,6 +215,137 @@ class Command(BaseCommand):
             self.stdout.write(f"  Captain:      {captain.username}")
             self.stdout.write(f"  Team:         {team.name}")
             self.stdout.write(f"  Project:      {project.name}")
+
+            self._create_volunteer_session(organizer, project, today, date_str)
+
+    def _create_volunteer_session(
+        self, organizer: CustomUser, project: Project, today: date, date_str: str
+    ) -> Session:
+        """Create an upcoming session whose Djangonaut applications are open.
+
+        Its surveys are copied from the base surveys, the way the Add Session
+        admin page does it, and volunteers have already applied.
+        """
+        slug = f"sample-volunteer-session-{date_str}"
+        existing = Session.objects.filter(slug=slug).first()
+        if existing is not None:
+            # The copied surveys outlive the session, and survey URLs look
+            # surveys up by slug, so remove them to avoid duplicates.
+            survey_ids = list(
+                Survey.objects.filter(session=existing).values_list("pk", flat=True)
+            )
+            existing.delete()
+            Survey.objects.filter(pk__in=survey_ids).delete()
+            self.stdout.write(f"Deleted existing session with slug={slug}")
+
+        session = SessionFactory.create(
+            title=f"Sample Volunteer Session {date_str}",
+            short_name="Sample Volunteer Session",
+            slug=slug,
+            application_start_date=today - timedelta(weeks=1),
+            application_end_date=today + timedelta(weeks=3),
+            invitation_date=today + timedelta(weeks=5),
+            start_date=today + timedelta(weeks=8),
+            end_date=today + timedelta(weeks=20),
+        )
+        session.available_projects.add(project)
+        self._add_organizer_membership(organizer, session)
+        for missing in session.copy_base_surveys():
+            self.stdout.write(
+                self.style.WARNING(f"No base survey '{missing}', so none was copied.")
+            )
+        volunteer_survey = session.volunteer_application_survey.survey
+
+        usernames = []
+        for (
+            suffix,
+            first_name,
+            interested_in,
+            interviews,
+            ranked,
+        ) in VOLUNTEER_APPLICANTS:
+            user = self._volunteer(
+                f"sample_volunteer_{date_str}_{suffix}",
+                first_name,
+                interested_in,
+                interviews,
+            )
+            usernames.append(user.username)
+            if ranked is not None:
+                self._apply(user, volunteer_survey, ranked)
+            if suffix == SELECTED_NAVIGATOR:
+                SessionMembership.objects.create(
+                    user=user,
+                    session=session,
+                    role=constants.NAVIGATOR,
+                    accepted=True,
+                )
+
+        self.stdout.write(
+            self.style.SUCCESS(f"\nCreated session collecting applications: {session}")
+        )
+        self.stdout.write(f"  Djangonaut survey: {session.application_survey}")
+        self.stdout.write(f"  Volunteer survey:  {volunteer_survey}")
+        self.stdout.write(f"  Volunteers:        {', '.join(usernames)}")
+        self.stdout.write(
+            f"  Selected navigator: sample_volunteer_{date_str}_{SELECTED_NAVIGATOR}"
+        )
+        self.stdout.write("  Password for all:  testpass123")
+        return session
+
+    def _volunteer(
+        self,
+        username: str,
+        first_name: str,
+        interested_in: list[str],
+        interviews: list[tuple[str, bool]],
+    ) -> CustomUser:
+        user, _ = CustomUser.objects.get_or_create(
+            username=username,
+            defaults={
+                "email": f"{username}@sample.example.com",
+                "first_name": first_name,
+                "last_name": "Volunteer",
+            },
+        )
+        user.set_password("testpass123")
+        user.save(update_fields=["password"])
+        profile = user.profile
+        profile.email_confirmed = True
+        profile.interested_in = interested_in
+        profile.save(update_fields=["email_confirmed", "interested_in"])
+        for role, passed in interviews:
+            Interview.objects.update_or_create(
+                user=user, role=role, defaults={"passed": passed}
+            )
+        return user
+
+    def _apply(self, user: CustomUser, survey: Survey, ranked: list[str]) -> None:
+        """Submit the volunteer survey through its form, as the volunteer would."""
+        data = {
+            to_field_name(question): self._sample_answer(question)
+            for question in survey.questions.all()
+        }
+        data |= CreateUserSurveyResponseForm.volunteer_roles_data(ranked)
+        form = CreateUserSurveyResponseForm(data=data, survey=survey, user=user)
+        if not form.is_valid():
+            raise CommandError(
+                f"{user.username}'s application is invalid: {form.errors}"
+            )
+        form.save()
+
+    def _sample_answer(self, question: Question) -> str | list[str]:
+        if question.type_field in (TypeField.RADIO, TypeField.SELECT):
+            return make_choices(question)[0][0]
+        if question.type_field == TypeField.MULTI_SELECT:
+            return [make_choices(question)[0][0]]
+        return {
+            TypeField.NUMBER: "1",
+            TypeField.DATE: timezone.now().date().isoformat(),
+            TypeField.URL: "https://example.com",
+            TypeField.EMAIL: "sample@example.com",
+            TypeField.RATING: "1",
+        }.get(question.type_field, "Sample answer")
 
     def _availability_slots(self, index: int) -> list[float]:
         """Return one of 5 rotating weekly availability patterns (hours from Sunday 00:00 UTC)."""
