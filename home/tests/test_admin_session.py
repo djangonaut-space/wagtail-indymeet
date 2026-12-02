@@ -2,11 +2,14 @@
 
 from django.contrib.admin.sites import AdminSite
 from django.test import RequestFactory, TestCase
+from django.urls import reverse
 
 from accounts.factories import UserFactory
+from home import constants
 from home.admin import SessionAdmin
-from home.factories import SessionFactory
-from home.models import Session
+from home.factories import QuestionFactory, SessionFactory, SurveyFactory
+from home.forms import SessionAddForm
+from home.models import Session, SessionMembership, Survey
 
 
 class SessionAdminReadonlyFieldsTests(TestCase):
@@ -33,3 +36,167 @@ class SessionAdminReadonlyFieldsTests(TestCase):
         ):
             self.assertNotIn(field, form.base_fields)
             self.assertIn(field, model_admin.get_fields(request, self.session))
+
+
+class SessionAdminAddTests(TestCase):
+    """Creating a session sets up its slug, surveys and organizers."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.superuser = UserFactory.create(is_staff=True, is_superuser=True)
+        cls.other_superuser = UserFactory.create(is_staff=True, is_superuser=True)
+        cls.inactive_superuser = UserFactory.create(
+            is_staff=True, is_superuser=True, is_active=False
+        )
+        cls.staff = UserFactory.create(is_staff=True)
+        # Replace the base surveys from the data migrations with known ones.
+        Survey.objects.filter(
+            slug__in=[
+                Survey.BASE_APPLICATION_SLUG,
+                Survey.BASE_VOLUNTEER_APPLICATION_SLUG,
+            ]
+        ).delete()
+        cls.base_application = SurveyFactory.create(name="Base Application Survey")
+        QuestionFactory.create(survey=cls.base_application, label="Why apply?")
+        cls.base_volunteer = SurveyFactory.create(name="Base Volunteer Application")
+        QuestionFactory.create(
+            survey=cls.base_volunteer, label="Why volunteer?", skip_for_interviewed=True
+        )
+        cls.add_url = reverse("admin:home_session_add")
+
+    def setUp(self):
+        self.client.force_login(self.superuser)
+
+    def post_data(self) -> dict[str, str]:
+        """The add page's data as a browser would submit it, pre-filled rows included."""
+        data = {
+            "title": "Session 7 - 2027",
+            "short_name": "Session 7",
+            "description": "The seventh session.",
+            "start_date": "2027-01-10",
+            "end_date": "2027-03-10",
+            "invitation_date": "2026-12-01",
+            "application_start_date": "2026-10-01",
+            "application_end_date": "2026-10-31",
+        }
+        response = self.client.get(self.add_url)
+        for inline in response.context["inline_admin_formsets"]:
+            formset = inline.formset
+            data |= {
+                f"{formset.prefix}-TOTAL_FORMS": str(len(formset.forms)),
+                f"{formset.prefix}-INITIAL_FORMS": "0",
+                f"{formset.prefix}-MIN_NUM_FORMS": "0",
+                f"{formset.prefix}-MAX_NUM_FORMS": "1000",
+            }
+            for form in formset.forms:
+                for name in form.fields:
+                    value = form[name].value()
+                    if value is True:
+                        data[form.add_prefix(name)] = "true"
+                    elif value not in (None, False):
+                        data[form.add_prefix(name)] = str(value)
+        return data
+
+    def membership_prefix(self) -> str:
+        response = self.client.get(self.add_url)
+        return response.context["inline_admin_formsets"][0].formset.prefix
+
+    def test_add_form_fields(self):
+        response = self.client.get(self.add_url)
+
+        form = response.context["adminform"].form
+        self.assertEqual(tuple(form.fields), SessionAddForm.Meta.fields)
+
+    def test_change_form_keeps_all_fields(self):
+        session = SessionFactory.create()
+
+        response = self.client.get(
+            reverse("admin:home_session_change", args=[session.pk])
+        )
+
+        form = response.context["adminform"].form
+        self.assertIn("slug", form.fields)
+        self.assertIn("exit_survey_url", form.fields)
+
+    def test_add_generates_slug_and_copies_surveys(self):
+        response = self.client.post(self.add_url, self.post_data())
+
+        self.assertRedirects(response, reverse("admin:home_session_changelist"))
+        session = Session.objects.get(slug="session-7-2027")
+        application = session.application_survey
+        self.assertEqual(application.name, "Session 7 - 2027 Application")
+        self.assertEqual(application.session, session)
+        self.assertEqual(
+            list(application.questions.values_list("label", flat=True)),
+            ["Why apply?"],
+        )
+        volunteer = session.volunteer_application_survey.survey
+        self.assertEqual(volunteer.name, "Session 7 - 2027 Volunteer Application")
+        self.assertEqual(volunteer.session, session)
+        self.assertTrue(volunteer.questions.get().skip_for_interviewed)
+        self.base_application.refresh_from_db()
+        self.assertIsNone(self.base_application.session)
+
+    def test_add_prefills_superuser_organizers(self):
+        """Only active superusers are pre-filled; staff and inactive users aren't."""
+        response = self.client.get(self.add_url)
+
+        formset = response.context["inline_admin_formsets"][0].formset
+        self.assertCountEqual(
+            [form.initial for form in formset.forms],
+            [
+                {"user": user.pk, "role": constants.ORGANIZER, "accepted": True}
+                for user in (self.superuser, self.other_superuser)
+            ],
+        )
+
+    def test_add_saves_prefilled_organizers(self):
+        self.client.post(self.add_url, self.post_data())
+
+        memberships = SessionMembership.objects.filter(session__slug="session-7-2027")
+        self.assertCountEqual(
+            memberships.values_list("user", "role", "accepted"),
+            [
+                (self.superuser.pk, constants.ORGANIZER, True),
+                (self.other_superuser.pk, constants.ORGANIZER, True),
+            ],
+        )
+
+    def test_cleared_organizer_row_not_saved(self):
+        data = self.post_data()
+        prefix = self.membership_prefix()
+        cleared = next(
+            key
+            for key, value in data.items()
+            if key.startswith(prefix)
+            and key.endswith("-user")
+            and value == str(self.other_superuser.pk)
+        )
+        data[cleared] = ""
+
+        self.client.post(self.add_url, data)
+
+        memberships = SessionMembership.objects.filter(session__slug="session-7-2027")
+        self.assertEqual(
+            list(memberships.values_list("user", flat=True)), [self.superuser.pk]
+        )
+
+    def test_missing_base_survey_warns(self):
+        """The session is still created; only the missing survey is skipped."""
+        self.base_application.delete()
+
+        response = self.client.post(self.add_url, self.post_data(), follow=True)
+
+        session = Session.objects.get(slug="session-7-2027")
+        self.assertIsNone(session.application_survey)
+        self.assertIsNotNone(session.volunteer_application_survey)
+        self.assertContains(response, Survey.BASE_APPLICATION_SLUG)
+
+    def test_duplicate_title_rejected(self):
+        SessionFactory.create(slug="session-7-2027")
+
+        response = self.client.post(self.add_url, self.post_data())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("title", response.context["adminform"].form.errors)
+        self.assertEqual(Session.objects.filter(slug="session-7-2027").count(), 1)

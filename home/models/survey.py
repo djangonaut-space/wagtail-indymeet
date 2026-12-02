@@ -1,3 +1,6 @@
+import copy
+from typing import TYPE_CHECKING
+
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
@@ -15,8 +18,16 @@ from home.managers import (
 )
 from home.models.base import BaseModel
 
+if TYPE_CHECKING:
+    from home.models.session import Session
+
 
 class Survey(BaseModel):
+    # New sessions copy these surveys for their Djangonaut and volunteer
+    # applications. See SessionAdmin.save_related().
+    BASE_APPLICATION_SLUG = "base-application-survey"
+    BASE_VOLUNTEER_APPLICATION_SLUG = "base-volunteer-application"
+
     name = models.CharField(max_length=200)
     description = models.TextField(default="")
     slug = models.SlugField(max_length=225, default="")
@@ -34,6 +45,22 @@ class Survey(BaseModel):
 
     def __str__(self):
         return self.name
+
+    def copy(self, name: str, session: "Session | None" = None) -> "Survey":
+        """Copy this survey and its questions under a new name."""
+        questions = list(self.questions.all())
+        survey = copy.copy(self)
+        survey.pk = None
+        survey._state.adding = True
+        survey.name = name
+        survey.session = session
+        survey.save()
+        for question in questions:
+            question.pk = None
+            question._state.adding = True
+            question.survey = survey
+            question.save()
+        return survey
 
     def get_survey_response_url(self):
         return reverse("survey_response_create", kwargs={"slug": self.slug})

@@ -17,6 +17,7 @@ from django.db.models import Exists, OuterRef
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.safestring import mark_safe
+from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 
 from accounts.fields import GitHubUsernameField
@@ -1326,6 +1327,42 @@ class SendSessionResultsForm(forms.Form):
     )
 
 
+class SessionAddForm(forms.ModelForm):
+    """Admin form for creating a session with only the fields needed up front.
+
+    The slug comes from the title. The application surveys and organizer
+    memberships are created when the session is saved, and the rest is filled
+    in on the change page as the session gets closer.
+    """
+
+    class Meta:
+        model = Session
+        fields = (
+            "title",
+            "short_name",
+            "description",
+            "start_date",
+            "end_date",
+            "invitation_date",
+            "application_start_date",
+            "application_end_date",
+            "available_projects",
+            "discord_invite_url",
+            "feedback_form_url",
+        )
+
+    def clean(self) -> dict:
+        cleaned_data = super().clean()
+        if title := cleaned_data.get("title"):
+            slug = slugify(title)
+            if Session.objects.filter(slug=slug).exists():
+                self.add_error(
+                    "title", _("A session with a title like this already exists.")
+                )
+            self.instance.slug = slug
+        return cleaned_data
+
+
 class MembershipAcceptanceForm(forms.Form):
     """Form for users to accept or decline their session membership."""
 
@@ -1483,6 +1520,16 @@ class SessionMembershipInlineForm(forms.ModelForm):
     class Meta:
         model = SessionMembership
         fields = "__all__"
+
+    def has_changed(self) -> bool:
+        """Save pre-filled rows on the add session page unless the user is cleared.
+
+        Django skips extra forms that match their initial values, which would
+        drop the default organizer rows when they're left as they are.
+        """
+        if self.instance.pk is None and self.initial:
+            return bool(self["user"].value())
+        return super().has_changed()
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

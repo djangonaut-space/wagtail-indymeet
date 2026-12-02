@@ -45,6 +45,7 @@ from . import preview_email, tasks
 from .availability import AvailabilityWindow, find_best_one_hour_windows_with_roles
 from .forms import (
     CollectStatsForm,
+    SessionAddForm,
     SessionMembershipInlineForm,
     SurveyCSVExportForm,
     SurveyCSVImportForm,
@@ -619,6 +620,16 @@ class UserWithMembershipFilter(admin.SimpleListFilter):
         return queryset
 
 
+def default_organizers_initial() -> list[dict]:
+    """Initial membership rows for a new session: every active superuser organizes."""
+    return [
+        {"user": user_id, "role": constants.ORGANIZER, "accepted": True}
+        for user_id in User.objects.filter(
+            is_superuser=True, is_active=True
+        ).values_list("pk", flat=True)
+    ]
+
+
 class SessionMembershipInline(admin.TabularInline):
     model = SessionMembership
     form = SessionMembershipInlineForm
@@ -632,6 +643,12 @@ class SessionMembershipInline(admin.TabularInline):
     )
     autocomplete_fields = ["user"]
     extra = 0
+
+    def get_extra(self, request, obj=None, **kwargs) -> int:
+        """Leave room for the default organizer rows on the add session page."""
+        if obj is None:
+            return len(default_organizers_initial())
+        return super().get_extra(request, obj, **kwargs)
 
     def get_queryset(self, request):
         """Filter memberships to only those for organized sessions."""
@@ -968,6 +985,22 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "discord_actions",
     )
 
+    def get_fields(self, request, obj=None):
+        if obj is None:
+            return SessionAddForm.Meta.fields
+        return super().get_fields(request, obj)
+
+    def get_form(self, request, obj=None, **kwargs):
+        if obj is None:
+            kwargs["form"] = SessionAddForm
+        return super().get_form(request, obj, **kwargs)
+
+    def get_formset_kwargs(self, request, obj, inline, prefix) -> dict:
+        kwargs = super().get_formset_kwargs(request, obj, inline, prefix)
+        if obj.pk is None and isinstance(inline, SessionMembershipInline):
+            kwargs["initial"] = default_organizers_initial()
+        return kwargs
+
     @admin.display(description="Form Teams")
     def form_teams(self, obj):
         href = reverse("admin:session_form_teams", kwargs={"session_id": obj.id})
@@ -1134,7 +1167,10 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         self.message_user(request, message, messages.SUCCESS)
 
     def save_related(self, request, form, formsets, change) -> None:
-        """Show reminder for superuser organizers to review group permissions."""
+        """Show reminder for superuser organizers to review group permissions.
+
+        A new session also gets copies of the base application surveys.
+        """
         current_organizer_count = set(
             form.instance.session_memberships.organizers().values_list("id", flat=True)
         )
@@ -1157,6 +1193,16 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                     "have access anymore."
                 )
                 self.message_user(request, message, messages.INFO)
+
+        if change:
+            return
+        for slug in form.instance.copy_base_surveys():
+            self.message_user(
+                request,
+                f"No survey with the slug '{slug}' exists, so none was copied for "
+                "this session. Set it up by hand.",
+                messages.WARNING,
+            )
 
     def get_queryset(self, request):
         """Filter sessions to only those the user organizes."""
@@ -1584,27 +1630,7 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         """
         copied_count = 0
         for survey in queryset:
-            # Get all questions before copying the survey
-            questions = list(survey.questions.all())
-
-            # Copy the survey
-            survey.pk = None
-            survey.id = None
-            survey.name = (
-                f"{survey.name} (Copied - {timezone.now().date().isoformat()})"
-            )
-            survey.slug = ""  # Will be auto-generated on save
-            survey.session = None  # New copy not attached to any session
-            survey.save()
-
-            # Copy all questions
-            for question in questions:
-                question.pk = None
-                question.id = None
-                question.survey = survey
-                question.key = ""  # Will be auto-generated on save
-                question.save()
-
+            survey.copy(f"{survey.name} (Copied - {timezone.now().date().isoformat()})")
             copied_count += 1
 
         self.message_user(

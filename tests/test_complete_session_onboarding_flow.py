@@ -56,6 +56,7 @@ from playwright.sync_api import BrowserContext, Page, expect
 
 from accounts.models import CustomUser
 from accounts.tokens import account_activation_token
+from home import constants
 from home.models import Project, Question, Session, SessionMembership, Survey, Team
 
 pytestmark = pytest.mark.playwright
@@ -227,7 +228,6 @@ class TestCompleteSessionOnboardingFlow:
         self,
         page: Page,
         title: str,
-        slug: str,
         start_date: str,
         end_date: str,
         app_start_date: str,
@@ -248,7 +248,6 @@ class TestCompleteSessionOnboardingFlow:
         # Fill in the form
         page.locator("#id_title").fill(title)
         page.locator("#id_short_name").fill(short_name)
-        page.locator("#id_slug").fill(slug)
         page.locator("#id_start_date").fill(start_date)
         page.locator("#id_end_date").fill(end_date)
         page.locator("#id_application_start_date").fill(app_start_date)
@@ -262,9 +261,7 @@ class TestCompleteSessionOnboardingFlow:
         # Verify success
         expect(page.locator(".messagelist")).to_contain_text("was added successfully")
 
-        # Get session from database by slug
-        session = Session.objects.get(slug=slug)
-        return session.id
+        return Session.objects.get(title=title).id
 
     def admin_create_survey_with_questions(
         self,
@@ -460,7 +457,6 @@ class TestCompleteSessionOnboardingFlow:
         session_id = self.admin_create_session(
             page,
             title="Test Session 2024",
-            slug="test-session-2024",
             start_date=session_start.isoformat(),
             end_date=session_end.isoformat(),
             app_start_date=app_start.isoformat(),
@@ -572,18 +568,12 @@ class TestCompleteSessionOnboardingFlow:
             team_id=team.id,
         )
 
-    def _admin_adds_themselves_as_organizer(
-        self, page: Page, superuser: CustomUser, session: Session
-    ):
-        """Admin adds themselves as an organizer (without a team) and logs out."""
-        # Add superuser as organizer (no team) via admin
-        self.admin_add_session_membership(
-            page,
-            session_id=session.id,
-            user_id=superuser.id,
-            role="Organizer",
-            team_id=None,
-        )
+    def _admin_is_organizer(self, superuser: CustomUser, session: Session):
+        """Creating the session made the admin an accepted organizer without a team."""
+        membership = SessionMembership.objects.get(session=session, user=superuser)
+        assert membership.role == constants.ORGANIZER
+        assert membership.accepted is True
+        assert membership.team is None
 
     def _djangonaut_a_applies_to_session(
         self, page: Page, survey: Survey
@@ -1139,7 +1129,7 @@ class TestCompleteSessionOnboardingFlow:
         self._admin_adds_navigator_and_captain_to_team(
             page, session, team, navigator, captain
         )
-        self._admin_adds_themselves_as_organizer(page, superuser, session)
+        self._admin_is_organizer(superuser, session)
 
         # ======================================================================
         # PHASE 3: Djangonauts apply to session
