@@ -4,17 +4,19 @@ and for syncing users to the Buttondown newsletter.
 """
 
 from allauth.account.models import EmailAddress
+from allauth.account.signals import email_confirmed
 from home import constants
 from django.contrib.auth.models import Group
 from django.db import transaction
-from django.db.models import Q
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
+from django.http import HttpRequest
 
 from accounts.models import UserProfile
 from home.integrations.buttondown.service import buttondown_enabled
 from home.tasks.sync_buttondown import sync_user_to_buttondown
 from home.models.session import SessionMembership
+from home.utils import get_client_ip
 
 
 @receiver(
@@ -60,7 +62,7 @@ def sync_buttondown_on_profile_save(
     subscription status in sync with any profile changes.
 
     If the view that triggered this save set `_buttondown_ip_address` on the
-    instance (e.g. account activation), it's forwarded to the sync task so a
+    instance (e.g. GitHub signup), it's forwarded to the sync task so a
     newly-created Buttondown subscriber records the originating request's IP.
     """
     if not buttondown_enabled() or raw or not instance.email_confirmed:
@@ -109,42 +111,26 @@ def sync_buttondown_on_membership_delete(
     sync_user_to_buttondown.enqueue(instance.user_id)
 
 
-@receiver(
-    post_save,
-    sender=UserProfile,
-    dispatch_uid="accounts.mirror_email_confirmation_to_allauth",
-)
-def mirror_email_confirmation_to_allauth(
-    sender, instance: UserProfile, created: bool, raw: bool, **kwargs
+@receiver(email_confirmed, dispatch_uid="accounts.sync_buttondown_on_email_confirmed")
+def sync_buttondown_on_email_confirmed(
+    sender, request: HttpRequest, email_address: EmailAddress, **kwargs
 ) -> None:
     """
-    Copy the user's email and ``email_confirmed`` into allauth's ``EmailAddress``.
+    Enqueue a Buttondown sync when a user's email address is confirmed.
 
-    ``UserProfile.email_confirmed`` stays the source of truth. allauth reads its
-    own table to refuse two-factor setup on an unconfirmed address (so nobody
-    can lock the real owner out of an account registered with their email) and
-    to know where it may send a sign-in confirmation code.
-
-    A profile's creation is skipped: it happens while the user is still being
-    created, and allauth's GitHub signup expects to write the first
-    ``EmailAddress`` rows itself. Every signup flow saves the profile again.
+    Unconfirmed users are never synced, so this is when someone who just
+    signed up reaches Buttondown. The request's IP is forwarded so a
+    newly-created subscriber records where they confirmed from. It's left out
+    when someone else, such as an admin, confirmed the address for them.
     """
-    if raw or created:
+    if not buttondown_enabled():
         return
-    user = instance.user
-    email = user.email.lower()
-    EmailAddress.objects.filter(
-        Q(user=user) & ~Q(email__iexact=email)
-        # Emails are unique per user, so another user's row is out of date.
-        | ~Q(user=user) & Q(email__iexact=email)
-    ).delete()
-    if email:
-        EmailAddress.objects.update_or_create(
-            user=user,
-            email__iexact=email,
-            defaults={
-                "email": email,
-                "verified": instance.email_confirmed,
-                "primary": True,
-            },
+    confirmed_for_someone_else = (
+        request.user.is_authenticated and request.user.pk != email_address.user_id
+    )
+    ip_address = None if confirmed_for_someone_else else get_client_ip(request)
+    transaction.on_commit(
+        lambda: sync_user_to_buttondown.enqueue(
+            email_address.user_id, ip_address=ip_address
         )
+    )

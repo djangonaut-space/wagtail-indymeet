@@ -3,7 +3,7 @@
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
 from allauth.socialaccount.models import SocialApp
-from django.contrib.auth.base_user import AbstractBaseUser
+from django.conf import settings
 from django.http import Http404
 from django.http import HttpRequest
 from django.urls import reverse
@@ -15,24 +15,12 @@ class AccountAdapter(DefaultAccountAdapter):
     def send_mail(self, template_prefix: str, email: str, context: dict) -> None:
         """Apply the project's rule about who may be emailed outside production."""
         if allowed_recipients([email]):
-            super().send_mail(template_prefix, email, context)
-
-    def send_notification_mail(
-        self,
-        template_prefix: str,
-        user: AbstractBaseUser,
-        context: dict | None = None,
-        email: str | None = None,
-    ) -> None:
-        """
-        Send security notifications to the address on the user record.
-
-        allauth would otherwise use its own copy of the address, which lags
-        behind when an email is changed without the profile being saved.
-        """
-        super().send_notification_mail(
-            template_prefix, user, context=context, email=email or user.email
-        )
+            unsubscribe_link = settings.BASE_URL + reverse("email_subscriptions")
+            super().send_mail(
+                template_prefix,
+                email,
+                {**context, "unsubscribe_link": unsubscribe_link},
+            )
 
     def get_password_change_redirect_url(self, request: HttpRequest) -> str:
         return reverse("profile")

@@ -2,202 +2,30 @@
 from zoneinfo import ZoneInfo
 from zoneinfo import ZoneInfoNotFoundError
 
-from allauth.account.decorators import reauthentication_required
-from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import get_user_model, REDIRECT_FIELD_NAME
-from django.contrib.auth import login
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import PasswordResetForm, _unicode_ci_compare
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.mixins import UserPassesTestMixin
-from django.contrib.auth.views import PasswordChangeView
-from django.contrib.auth.views import PasswordResetView
-from django.contrib.auth.views import redirect_to_login
-from django.core.exceptions import PermissionDenied
-from django.http import HttpRequest
 from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.shortcuts import render
-from django.shortcuts import resolve_url
 from django.urls import reverse, reverse_lazy
-from django.utils.decorators import method_decorator
-from django.utils.encoding import force_str
-from django.utils.http import urlsafe_base64_decode
 from django.views import View
-from django.views.generic.edit import CreateView
 from django.views.generic.edit import FormView
 from django.views.generic.edit import UpdateView
 
 from home import constants
 from home.models import Testimonial
-from home.utils import get_client_ip
 
-from .emails import send_user_confirmation_email
 from .forms import CustomUserChangeForm
-from .forms import CustomUserCreationForm
 from .forms import DeleteAccountForm
 from .forms import EmailSubscriptionsChangeForm
 from .forms import INTERESTED_IN_FIELDS
 from .forms import UserAvailabilityForm
 from .models import UserAvailability
 from .tasks import delete_user_account
-from .tokens import account_activation_token
 from .two_factor import has_two_factor
-
-User = get_user_model()
-
-
-class AdminLoginRedirectView(View):
-    """
-    Stand in for an admin's own login page.
-
-    The Wagtail and Django admins each ship a login form that only checks a
-    password. Sending their login URLs here keeps the main login, which asks
-    for the two-factor code, as the only way to sign in.
-    """
-
-    admin_index: str = ""
-    access_permission: str | None = None
-
-    def dispatch(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
-        admin_index = resolve_url(self.admin_index)
-        if not request.user.is_authenticated:
-            return redirect_to_login(
-                request.GET.get(REDIRECT_FIELD_NAME) or admin_index
-            )
-        if not self.has_admin_access(request):
-            # The login page sends signed-in users back to where they came
-            # from, so redirecting there would loop.
-            raise PermissionDenied
-        return redirect(admin_index)
-
-    def has_admin_access(self, request: HttpRequest) -> bool:
-        if self.access_permission:
-            return request.user.has_perm(self.access_permission)
-        return request.user.is_staff
-
-
-def lacks_password(request: HttpRequest) -> bool:
-    """
-    Whether the signed-in user has no password, as when they signed up with GitHub.
-
-    Such a user can't be asked for their password to confirm something, so
-    allauth confirms it is them with a code sent to their email instead.
-    """
-    return request.user.is_authenticated and not request.user.has_usable_password()
-
-
-class CustomPasswordChangeView(PasswordChangeView):
-    """Send users who have no password yet to set one instead."""
-
-    def dispatch(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
-        if lacks_password(request):
-            return redirect("account_set_password")
-        return super().dispatch(request, *args, **kwargs)
-
-
-class CustomPasswordResetForm(PasswordResetForm):
-    def get_users(self, email):
-        """Given an email, return matching user(s) who should receive a reset.
-
-        Subclasses to allow password resets for users with unusable passwords.
-        """
-        email_field_name = User.get_email_field_name()
-        active_users = User._default_manager.filter(
-            **{
-                "%s__iexact" % email_field_name: email,
-                "is_active": True,
-            }
-        )
-        return (
-            u
-            for u in active_users
-            if _unicode_ci_compare(email, getattr(u, email_field_name))
-        )
-
-
-class CustomPasswordResetView(PasswordResetView):
-    html_email_template_name = "registration/html_password_reset_email.html"
-    form_class = CustomPasswordResetForm
-
-
-class ActivateAccountView(View):
-    def get(self, request, uidb64, token):
-        try:
-            uid = force_str(urlsafe_base64_decode(uidb64))
-            user = User.objects.get(pk=uid)
-        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
-            user = None
-        if user is not None and account_activation_token.check_token(user, token):
-            user.profile.email_confirmed = True
-            user.profile._buttondown_ip_address = get_client_ip(request)
-            user.profile.save()
-            if has_two_factor(user):
-                # An emailed link must not stand in for the user's second factor.
-                messages.success(
-                    request, "Your email address is confirmed. Please log in."
-                )
-                return redirect("login")
-            login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-            return redirect("profile")
-        else:
-            # invalid link
-            messages.error(request, "Your confirmation link is invalid.")
-            return redirect("signup")
-
-
-class SignUpView(CreateView):
-    form_class = CustomUserCreationForm
-    template_name = "registration/signup.html"
-
-    def get_form(self, form_class=None):
-        form = super().get_form(form_class=form_class)
-        if settings.LOAD_TESTING:
-            form.fields.pop("captcha")
-        return form
-
-    def get_success_url(self):
-        messages.add_message(
-            self.request,
-            messages.INFO,
-            "Your registration was successful. Please check "
-            "your email provided for a confirmation link.",
-        )
-        return self.request.POST.get(
-            REDIRECT_FIELD_NAME,
-            self.request.GET.get(REDIRECT_FIELD_NAME, reverse("profile")),
-        )
-
-    def form_valid(self, form):
-        """sends a link for a user to activate their account after signup"""
-
-        self.object = form.save()
-        user = self.object
-        user.profile.accepted_coc = form.cleaned_data["accepted_coc"]
-        user.profile.receiving_newsletter = form.cleaned_data["receive_newsletter"]
-        user.profile.interested_in = form.cleaned_data["interested_in"]
-        if settings.LOAD_TESTING:
-            user.profile.email_confirmed = True
-            user.profile.save(
-                update_fields=[
-                    "email_confirmed",
-                    "accepted_coc",
-                    "receiving_newsletter",
-                    "interested_in",
-                ]
-            )
-        else:
-            user.profile.save(
-                update_fields=[
-                    "accepted_coc",
-                    "receiving_newsletter",
-                    "interested_in",
-                ]
-            )
-            send_user_confirmation_email(self.request, user)
-        return super().form_valid(form)
 
 
 @login_required(login_url="/accounts/login")
@@ -215,18 +43,6 @@ def profile(request):
         "two_factor_enabled": has_two_factor(request.user),
     }
     return render(request, "registration/profile.html", context)
-
-
-class ResendConfirmationEmailView(LoginRequiredMixin, View):
-    def post(self, request):
-        user = request.user
-        send_user_confirmation_email(request, user)
-        messages.add_message(
-            request,
-            messages.SUCCESS,
-            f"A verification email has been sent to {user.email}",
-        )
-        return redirect("profile")
 
 
 class UpdateUserView(LoginRequiredMixin, UpdateView):
@@ -265,11 +81,6 @@ class UpdateUserView(LoginRequiredMixin, UpdateView):
                 "interested_in",
             ]
         )
-        """sends a link for a user to activate their account after changing their email"""
-        if "email" in form.changed_data:
-            user.profile.email_confirmed = False
-            user.profile.save()
-            send_user_confirmation_email(self.request, user)
         return super().form_valid(form)
 
 
@@ -335,18 +146,12 @@ class UpdateTimezoneView(LoginRequiredMixin, View):
         return HttpResponse(status=204)
 
 
-@method_decorator(reauthentication_required(enabled=lacks_password), name="dispatch")
 class DeleteAccountView(LoginRequiredMixin, UserPassesTestMixin, FormView):
-    """
-    Display account deletion confirmation page and process deletion requests.
-
-    Deletion is confirmed with the user's password. A user without one is
-    instead sent through allauth's emailed-code check before reaching the page.
-    """
+    """Display account deletion confirmation page and process deletion requests."""
 
     template_name = "registration/delete_account_confirmation.html"
     form_class = DeleteAccountForm
-    success_url = reverse_lazy("login")
+    success_url = reverse_lazy("account_login")
 
     def test_func(self):
         """Check that the user is not a staff member."""
@@ -394,4 +199,4 @@ class DeleteAccountView(LoginRequiredMixin, UserPassesTestMixin, FormView):
             "confirmation email once the process is complete. Thank you for "
             "being part of Djangonaut Space.",
         )
-        return redirect("login")
+        return redirect("account_login")

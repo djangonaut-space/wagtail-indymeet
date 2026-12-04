@@ -1,5 +1,6 @@
 {% load i18n %}
-<form action="{% url 'resend_email_confirmation' %}"  method="POST" class="inline-block sm:ml-4 sm:float-right">
+<form action="{% url 'account_email' %}"  method="POST" class="inline-block sm:ml-4 sm:float-right">
    {% csrf_token %}
-   <button class="action-button" type="submit">{% translate "Resend Email" %}</button>
+   <input type="hidden" name="email" value="{{ request.user.email }}">
+   <button class="action-button" type="submit" name="action_send">{% translate "Resend Email" %}</button>
 </form>

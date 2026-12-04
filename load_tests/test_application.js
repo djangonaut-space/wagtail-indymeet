@@ -23,24 +23,6 @@ const AVAILABILITY = {
   3: [72.0, 72.5, 73.0, 73.5, 74.0, 74.5, 75.0, 75.5, 76.0, 76.5, 77.0],
 }
 
-function login(testIndex) {
-  let res = http.get("https://staging.djangonaut.space/accounts/login/");
-  check(res, { "status was 200": (r) => r.status == 200 });
-  res = res.submitForm({
-    formSelector: 'form',
-    fields: {
-      username: `load_test${testIndex}`,
-      password: PASSWORD,
-    },
-    params: {
-      headers: {
-        'Referer': res.url,
-      },
-    },
-  });
-  check(res, { "status was 200": (r) => r.status == 200 });
-}
-
 function createAccount(testIndex) {
   let res = http.get("https://staging.djangonaut.space/accounts/signup/");
   check(res, { "status was 200": (r) => r.status == 200 });
@@ -104,8 +86,8 @@ function setAvailability(testIndex) {
 
 // Simulated user behavior
 export default function () {
+  // Signing up also logs the new user in.
   createAccount(exec.scenario.iterationInTest);
-  login(exec.scenario.iterationInTest)
   submitApplication(exec.scenario.iterationInTest)
   setAvailability(exec.scenario.iterationInTest)
   sleep(1);

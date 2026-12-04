@@ -50,12 +50,10 @@ import pytest
 from django.core import mail
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
 from playwright.sync_api import BrowserContext, Page, expect
 
+from accounts.factories import EmailAddressFactory
 from accounts.models import CustomUser
-from accounts.tokens import account_activation_token
 from home.models import Project, Question, Session, SessionMembership, Survey, Team
 
 pytestmark = pytest.mark.playwright
@@ -95,8 +93,11 @@ class TestCompleteSessionOnboardingFlow:
         # Clear mail outbox
         mail.outbox.clear()
 
+        # Signing up logs the new user in, so sign the previous one out first.
+        page.context.clear_cookies()
+
         # Navigate to signup page
-        page.goto(reverse("signup"))
+        page.goto(reverse("account_signup"))
         page.wait_for_load_state("networkidle")
 
         # Fill in signup form (using locators instead of labels for reliability)
@@ -114,29 +115,25 @@ class TestCompleteSessionOnboardingFlow:
         page.wait_for_load_state("networkidle")
 
         # Verify confirmation message
-        expect(page.locator("body")).to_contain_text("Please check your email")
+        expect(page.locator("body")).to_contain_text(
+            f"Confirmation email sent to {email}"
+        )
 
         # Get the user from database
         user = CustomUser.objects.get(username=username)
 
-        # Extract activation link from email
+        # Extract confirmation link from email
         assert len(mail.outbox) == 1
-        email_body = mail.outbox[0].body
+        confirmation_url = re.search(
+            r"\S+/accounts/confirm-email/\S+", mail.outbox[0].body
+        )[0]
 
-        # Generate activation URL
-        uid = urlsafe_base64_encode(force_bytes(user.pk))
-        token = account_activation_token.make_token(user)
-        activation_url = reverse(
-            "activate_account",
-            kwargs={"uidb64": uid, "token": token},
-        )
-
-        # Visit activation link
-        page.goto(activation_url)
+        # Visit confirmation link and confirm
+        page.goto(confirmation_url)
+        page.get_by_role("button", name="Confirm").click()
         page.wait_for_load_state("networkidle")
 
         # Verify user is confirmed
-        user.refresh_from_db()
         assert user.profile.email_confirmed is True
 
         return user
@@ -163,7 +160,7 @@ class TestCompleteSessionOnboardingFlow:
         """Helper to login and set availability for a user."""
         # Login
         self.logout(page)
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.locator("#id_login").fill(username)
         page.locator("#id_password").fill("testpass123")
         page.get_by_role("button", name="Login").click()
@@ -445,8 +442,7 @@ class TestCompleteSessionOnboardingFlow:
             is_superuser=True,
             is_staff=True,
         )
-        superuser.profile.email_confirmed = True
-        superuser.profile.save()
+        EmailAddressFactory.create(user=superuser)
 
         # Login as admin
         self.admin_login(page, superuser)
@@ -791,7 +787,7 @@ class TestCompleteSessionOnboardingFlow:
         """Djangonaut A logs in, accepts invitation, and logs out."""
         # Login as djangonaut A
         self.logout(page)
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.locator("#id_login").fill("djangonaut_a")
         page.locator("#id_password").fill("testpass123")
         page.get_by_role("button", name="Login").click()
@@ -813,7 +809,7 @@ class TestCompleteSessionOnboardingFlow:
         """Djangonaut B logs in, accepts invitation, and logs out."""
         # Login as djangonaut B
         self.logout(page)
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.locator("#id_login").fill("djangonaut_b")
         page.locator("#id_password").fill("testpass123")
         page.get_by_role("button", name="Login").click()
@@ -956,7 +952,7 @@ class TestCompleteSessionOnboardingFlow:
         # Helper function to login and access team
         def verify_team_access(username: str, expected_members: list[str], logout=True):
             self.logout(page)
-            page.goto(reverse("login"))
+            page.goto(reverse("account_login"))
             page.locator("#id_login").fill(username)
             page.locator("#id_password").fill("testpass123")
             page.get_by_role("button", name="Login").click()
@@ -1185,7 +1181,7 @@ class TestCompleteSessionOnboardingFlow:
 
         # Login as navigator (who has availability and overlaps with team members)
         self.logout(page)
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.locator("#id_login").fill("navigator1")
         page.locator("#id_password").fill("testpass123")
         page.get_by_role("button", name="Login").click()

@@ -1,13 +1,9 @@
-{% extends "base.html" %}
-{% load i18n wagtailcore_tags static %}
+{% extends "allauth/layouts/base.html" %}
+{% load i18n %}
 
 {% block title %}{% translate "Registration | Djangonaut Space" %}{% endblock %}
 {% block meta_title %}{% translate "Registration | Djangonaut Space" %}{% endblock %}
-
-
-{% block extra_css %}
-<link rel="stylesheet" href="{% static 'css/registration.css' %}">
-{% endblock extra_css %}
+{% block content_class %}{% endblock content_class %}
 
 {% block content %}
 <main class="mx-auto max-w-3xl px-2 py-8 md:px-4">
@@ -19,10 +15,11 @@
 
         <!-- Box with shadow-->
         <div class="mb-4 md:mb-8 md:rounded-xl md:p-16 md:shadow-lg">
-            <form method="post">
+            <form method="post" action="{% url 'account_signup' %}">
               {% csrf_token %}
 
               {{ form }}
+              {{ redirect_field }}
               <button type="submit" class="action-button">{% translate "Submit" %}</button>
 
             </form>

@@ -1,5 +1,5 @@
 import os
-from datetime import date
+from urllib.parse import urlsplit
 
 import dj_database_url
 import sentry_sdk
@@ -93,8 +93,8 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "allauth.account.middleware.AccountMiddleware",
-    "accounts.middleware.RequireTwoFactorMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "accounts.middleware.StaffTwoFactorMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "wagtail.contrib.redirects.middleware.RedirectMiddleware",
@@ -118,7 +118,6 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "home.context_processors.alert_about_status",
-                "accounts.context_processors.two_factor_reminder",
                 "home.context_processors.nav_session_links",
             ],
         },
@@ -344,9 +343,6 @@ if CLOUDFLARE_BEARER_TOKEN and CLOUDFLARE_ZONE_ID:
 # the environment name when ENVIRONMENT != "production".
 ENVIRONMENT = os.environ.get("ENVIRONMENT", "dev")
 
-# Login, two-factor authentication and GitHub sign-in are handled by
-# django-allauth. Signup, email confirmation and password reset are still this
-# project's own views; see docs/authentication.md.
 AUTHENTICATION_BACKENDS = [
     "django.contrib.auth.backends.ModelBackend",
     "allauth.account.auth_backends.AuthenticationBackend",
@@ -354,17 +350,26 @@ AUTHENTICATION_BACKENDS = [
 ACCOUNT_ADAPTER = "accounts.adapters.AccountAdapter"
 ACCOUNT_LOGIN_METHODS = {"username"}
 ACCOUNT_SIGNUP_FIELDS = ["username*", "email*", "password1*", "password2*"]
-# Email confirmation is tracked on UserProfile.email_confirmed, not by allauth.
-ACCOUNT_EMAIL_VERIFICATION = "none"
+ACCOUNT_FORMS = {"signup": "accounts.forms.SignupForm"}
+# Users can log in before confirming their email address.
+ACCOUNT_EMAIL_VERIFICATION = "optional"
+# One email address per user; a new one replaces it once it is confirmed.
+ACCOUNT_CHANGE_EMAIL = True
 # No "remember me" checkbox: sessions last SESSION_COOKIE_AGE as before.
 ACCOUNT_SESSION_REMEMBER = True
-# Email the user when two-factor authentication or a GitHub connection changes.
+# Email the user when their password, email address, two-factor
+# authentication or GitHub connection changes.
 ACCOUNT_EMAIL_NOTIFICATIONS = True
 ACCOUNT_EMAIL_SUBJECT_PREFIX = (
     "" if ENVIRONMENT == "production" else f"[{ENVIRONMENT}] "
 )
 # The signup form already says when an email is taken, so GitHub signup may too.
 ACCOUNT_PREVENT_ENUMERATION = False
+# allauth limits how often one IP address may try to log in, sign up or reset a
+# password. Every request reaches the app from the reverse proxy, so the
+# visitor's address is the one that proxy puts in X-Forwarded-For. Without
+# this, all visitors would share a single limit.
+ALLAUTH_TRUSTED_PROXY_COUNT = 1
 
 # The issuer is the account label shown in authenticator apps; non-production
 # environments are suffixed so staging and production entries can be told apart.
@@ -374,6 +379,9 @@ MFA_TOTP_ISSUER = (
     else f"Djangonaut Space ({ENVIRONMENT})"
 )
 MFA_SUPPORTED_TYPES = ["totp", "recovery_codes"]
+# Two-factor authentication is optional, except that staff and superusers need
+# it to use the admin sites. Off in local development.
+TWO_FACTOR_REQUIRED_FOR_STAFF = not DEBUG
 
 # GitHub sign-in is offered only when OAuth app credentials are configured.
 GITHUB_OAUTH_CLIENT_ID = os.environ.get("GITHUB_OAUTH_CLIENT_ID", "")
@@ -400,19 +408,14 @@ SOCIALACCOUNT_REAUTHENTICATION_REQUIRED = True
 SOCIALACCOUNT_AUTO_SIGNUP = False
 SOCIALACCOUNT_FORMS = {"signup": "accounts.forms.GitHubSignupForm"}
 
-# The date (YYYY-MM-DD) from which every user must have two-factor
-# authentication. Leave unset to keep it optional. Once set, users without it
-# see a reminder banner until the date, and are made to set it up from then on.
-TWO_FACTOR_REQUIRED_FROM = (
-    date.fromisoformat(os.environ["TWO_FACTOR_REQUIRED_FROM"])
-    if os.environ.get("TWO_FACTOR_REQUIRED_FROM")
-    else None
-)
-
 BASE_URL = os.getenv(
     "BASE_URL",
     "http://localhost:8000",
 )
+# Django can't tell that the reverse proxy serves the site over https. This
+# keeps the links allauth emails, and the address it asks GitHub to send people
+# back to, on the scheme the site really uses.
+ACCOUNT_DEFAULT_HTTP_PROTOCOL = urlsplit(BASE_URL).scheme
 
 # Any emails specified here can receive transactional emails in non-production environments.
 ALLOWED_EMAILS_FOR_TESTING = [
@@ -448,5 +451,7 @@ DISCORD_BOT_ROLE_ID = os.environ.get("DISCORD_BOT_ROLE_ID")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 
 # When running load tests, it's helpful to remove some functionality
-# such as confirmation emails.
+# such as confirmation emails, and allauth's rate limits since the tests sign
+# up many users from one machine. An empty dict keeps allauth's defaults.
 LOAD_TESTING = os.environ.get("LOAD_TESTING", False)
+ACCOUNT_RATE_LIMITS = False if LOAD_TESTING else {}

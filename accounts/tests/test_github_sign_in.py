@@ -5,6 +5,7 @@ GitHub itself is replaced with canned HTTP responses; everything else is the
 real allauth flow, so these cover how it is configured for this project.
 """
 
+import json
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
 
@@ -21,6 +22,8 @@ from django.test import TestCase
 from django.urls import reverse
 
 from accounts.models import CustomUser
+from conftest import BD_SETTINGS
+from home import constants
 from indymeet.settings import github_provider_settings
 from accounts.tests.two_factor_helpers import create_user
 from accounts.tests.two_factor_helpers import current_code
@@ -29,10 +32,11 @@ from accounts.tests.two_factor_helpers import reauthenticate
 
 GITHUB_LOGIN_URL = "/accounts/github/login/"
 GITHUB_CALLBACK_URL = "/accounts/github/login/callback/"
-SIGNUP_URL = "/accounts/social/signup/"
-CONNECTIONS_URL = "/accounts/social/"
+SIGNUP_URL = "/accounts/3rdparty/signup/"
+CONNECTIONS_URL = "/accounts/3rdparty/"
 
 GITHUB_SETTINGS = {"github": {"APP": {"client_id": "client-id", "secret": "secret"}}}
+BUTTONDOWN_URL = "https://api.buttondown.email/v1"
 
 
 @override_settings(SOCIALACCOUNT_PROVIDERS=GITHUB_SETTINGS, ENVIRONMENT="production")
@@ -104,14 +108,8 @@ class GitHubSettingsTests(SimpleTestCase):
 
 
 class GitHubOfferedTests(GitHubTestCase):
-    def test_urls(self):
-        self.assertEqual(reverse("github_login"), GITHUB_LOGIN_URL)
-        self.assertEqual(reverse("github_callback"), GITHUB_CALLBACK_URL)
-        self.assertEqual(reverse("socialaccount_signup"), SIGNUP_URL)
-        self.assertEqual(reverse("socialaccount_connections"), CONNECTIONS_URL)
-
     def test_login_page_offers_github(self):
-        response = self.client.get(reverse("login"))
+        response = self.client.get(reverse("account_login"))
 
         self.assertContains(response, "Continue with GitHub")
         self.assertContains(
@@ -120,7 +118,9 @@ class GitHubOfferedTests(GitHubTestCase):
         self.assertContains(response, "<svg")
 
     def test_login_page_button_keeps_the_next_page(self):
-        response = self.client.get(reverse("login"), {"next": "/accounts/profile/"})
+        response = self.client.get(
+            reverse("account_login"), {"next": "/accounts/profile/"}
+        )
 
         self.assertContains(
             response,
@@ -129,7 +129,7 @@ class GitHubOfferedTests(GitHubTestCase):
 
     def test_login_page_button_goes_straight_to_github(self):
         client = Client(enforce_csrf_checks=True)
-        token = client.get(reverse("login")).context["csrf_token"]
+        token = client.get(reverse("account_login")).context["csrf_token"]
 
         response = client.post(
             f"{GITHUB_LOGIN_URL}?process=login", {"csrfmiddlewaretoken": token}
@@ -138,6 +138,16 @@ class GitHubOfferedTests(GitHubTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(
             response.url.startswith("https://github.com/login/oauth/authorize")
+        )
+
+    @override_settings(ACCOUNT_DEFAULT_HTTP_PROTOCOL="https")
+    def test_github_sends_people_back_over_https_when_the_site_uses_it(self):
+        """Django sees plain http behind the proxy, so the scheme is set."""
+        response = self.client.post(GITHUB_LOGIN_URL)
+
+        query = parse_qs(urlparse(response.url).query)
+        self.assertEqual(
+            query["redirect_uri"], [f"https://testserver{GITHUB_CALLBACK_URL}"]
         )
 
     def test_profile_links_to_github_connections(self):
@@ -180,7 +190,8 @@ class GitHubSignupTests(GitHubTestCase):
         self.github_sign_in()
 
         response = self.client.post(
-            SIGNUP_URL, self.signup_data(receive_newsletter="on")
+            SIGNUP_URL,
+            self.signup_data(receive_newsletter="on", interested_in_navigator="on"),
         )
 
         self.assertRedirects(response, reverse("profile"))
@@ -192,6 +203,7 @@ class GitHubSignupTests(GitHubTestCase):
         self.assertFalse(user.has_usable_password())
         self.assertTrue(user.profile.accepted_coc)
         self.assertTrue(user.profile.receiving_newsletter)
+        self.assertEqual(user.profile.interested_in, [constants.NAVIGATOR])
         self.assertEqual(user.profile.github_username, "octocat")
         self.assertTrue(SocialAccount.objects.filter(user=user, uid="583231").exists())
 
@@ -212,7 +224,39 @@ class GitHubSignupTests(GitHubTestCase):
         self.assertFalse(user.profile.email_confirmed)
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, ["octocat@example.com"])
-        self.assertIn("/accounts/activate/", mail.outbox[0].body)
+        self.assertIn("/accounts/confirm-email/", mail.outbox[0].body)
+
+    @override_settings(**BD_SETTINGS)
+    def test_account_with_an_email_verified_by_github_is_synced_to_buttondown(self):
+        """allauth sends no confirmation signal for these, so signing up does it."""
+        self.github_sign_in()
+
+        with responses.RequestsMock() as buttondown:
+            buttondown.get(
+                f"{BUTTONDOWN_URL}/subscribers/octocat@example.com", status=404
+            )
+            buttondown.post(
+                f"{BUTTONDOWN_URL}/subscribers", json={"id": "new-uuid"}, status=201
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(
+                    SIGNUP_URL, self.signup_data(), REMOTE_ADDR="203.0.113.5"
+                )
+
+            subscriber = json.loads(buttondown.calls[-1].request.body)
+
+        self.assertEqual(subscriber["email_address"], "octocat@example.com")
+        self.assertEqual(subscriber["ip_address"], "203.0.113.5")
+
+    @override_settings(**BD_SETTINGS)
+    def test_account_is_not_synced_to_buttondown_before_its_email_is_confirmed(self):
+        self.github_sign_in(verified=False)
+
+        with responses.RequestsMock() as buttondown:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(SIGNUP_URL, self.signup_data())
+
+            self.assertEqual(len(buttondown.calls), 0)
 
     def test_email_from_github_cannot_be_replaced_during_signup(self):
         self.github_sign_in()
@@ -275,7 +319,7 @@ class GitHubSignupTests(GitHubTestCase):
     def test_signup_page_needs_a_github_sign_in_first(self):
         response = self.client.get(SIGNUP_URL)
 
-        self.assertRedirects(response, reverse("login"))
+        self.assertRedirects(response, reverse("account_login"))
 
 
 class GitHubLoginTests(GitHubTestCase):

@@ -28,7 +28,7 @@ class Command(BaseCommand):
         count = 0
 
         for user in User.objects.filter(
-            is_active=True, profile__email_confirmed=True
+            is_active=True, emailaddress__primary=True, emailaddress__verified=True
         ).iterator():
             if dry_run:
                 self.stdout.write(f"Would sync: {user.email} (pk={user.pk})")

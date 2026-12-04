@@ -4,7 +4,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from accounts.factories import UserFactory
+from accounts.factories import EmailAddressFactory, UserFactory
 from home.factories import (
     OrganizerFactory,
     QuestionFactory,
@@ -23,7 +23,7 @@ class CreateUserSurveyResponseFormViewTests(TestCase):
             name="Test Survey", description="This is a description of the survey!"
         )
         cls.url = reverse("survey_response_create", kwargs={"slug": cls.survey.slug})
-        cls.user = UserFactory.create(profile__email_confirmed=True)
+        cls.user = UserFactory.create(email_confirmed=True)
         cls.question = QuestionFactory.create(
             survey=cls.survey,
             label="How are you?",
@@ -53,8 +53,7 @@ class CreateUserSurveyResponseFormViewTests(TestCase):
         )
         organizer_membership = OrganizerFactory.create()
         organizer = organizer_membership.user
-        organizer.profile.email_confirmed = True
-        organizer.profile.save()
+        EmailAddressFactory.create(user=organizer)
         self.client.force_login(organizer)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 200)
@@ -79,11 +78,10 @@ class CreateUserSurveyResponseFormViewTests(TestCase):
 
     def test_login_required(self):
         response = self.client.get(self.url, follow=True)
-        self.assertRedirects(response, f"{reverse('login')}?next={self.url}")
+        self.assertRedirects(response, f"{reverse('account_login')}?next={self.url}")
 
     def test_email_confirmed_required(self):
-        self.user.profile.email_confirmed = False
-        self.user.profile.save()
+        self.user.emailaddress_set.update(verified=False)
         self.client.force_login(self.user)
         response = self.client.get(self.url, follow=True)
         self.assertRedirects(response, reverse("profile"))
@@ -230,7 +228,7 @@ class EditUserSurveyResponseViewTests(TestCase):
 
     def test_login_required(self):
         response = self.client.get(self.url, follow=True)
-        self.assertRedirects(response, f"{reverse('login')}?next={self.url}")
+        self.assertRedirects(response, f"{reverse('account_login')}?next={self.url}")
 
     def test_cannot_edit_others_survey_response(self):
         different_user = UserFactory.create()
