@@ -238,6 +238,10 @@ class Session(models.Model):
             <= self.application_end_anywhere_on_earth()
         )
 
+    def is_before_application_window(self) -> bool:
+        """Check if applications haven't opened yet."""
+        return timezone.now() < self.application_start_anywhere_on_earth()
+
     def get_application_url(self):
         # Check application_survey_id first to avoid DB hit when not set
         if self.application_survey_id:

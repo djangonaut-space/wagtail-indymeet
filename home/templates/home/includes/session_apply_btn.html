@@ -11,4 +11,6 @@
   {% endif %}
 {% elif session.annotated_completed_application %}
   <a href="{% url 'user_survey_response' session.application_survey.slug %}" class="rounded-md bg-gray-200 px-5 py-2.5 text-sm font-medium text-gray-900 transition hover:bg-gray-300 cursor-pointer">View Application</a>
+{% elif session.is_before_application_window %}
+  <a href="{% url 'signup' %}" class="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-white transition hover:bg-gray-300 hover:text-ds-purple cursor-pointer">Sign up to get notified when applications open</a>
 {% endif %}

@@ -63,6 +63,18 @@ class SessionTests(TestCase):
             # No longer 15th AoE
             self.assertFalse(self.session.is_accepting_applications())
 
+    def test_is_before_application_window(self):
+        self.session.refresh_from_db()
+
+        with time_machine.travel("2023-10-15", tick=False):
+            self.assertTrue(self.session.is_before_application_window())
+
+        with time_machine.travel("2023-10-15 12:00:00", tick=False):
+            self.assertFalse(self.session.is_before_application_window())
+
+        with time_machine.travel("2023-10-16", tick=False):
+            self.assertFalse(self.session.is_before_application_window())
+
     def test_is_current_or_upcoming_before_start(self):
         """Test is_current_or_upcoming() returns True before session starts."""
         session = SessionFactory.create(
