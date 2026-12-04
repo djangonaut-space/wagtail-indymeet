@@ -6,13 +6,9 @@ Accounts, logging in and two-factor authentication are handled by [django-allaut
 
 People sign up with a username, an email address and a password, and they have to accept the Code of Conduct. They are logged in straight away and are emailed a link to confirm their address.
 
-Nobody can apply to a session until their email is confirmed. Until then, their profile and the session pages offer to send the email again.
-
 ## Logging in
 
 People log in with their username and password. If they forget the password, the login page can email them a link to choose a new one. After several wrong attempts, they have to wait a few minutes before trying again.
-
-The admin sites use this same login page.
 
 ## Signing in with GitHub
 
