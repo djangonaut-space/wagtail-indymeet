@@ -1,92 +1,32 @@
-# Sign-in and account security
+# How signing in works
 
-Logging in, signing up, confirming emails, resetting passwords, two-factor
-authentication and GitHub sign-in are handled by
-[django-allauth](https://docs.allauth.org/). How those work is in allauth's
-documentation and in ``indymeet/settings.py``.
+Accounts, logging in and two-factor authentication are handled by [django-allauth](https://docs.allauth.org/). This page describes what people go through, and what to do when someone gets stuck.
 
-This page is for the people running the site. It covers what has to be done
-by hand: setting up GitHub sign-in for an environment and helping someone who
-is stuck with their account. It also notes what to check if the proxy in front
-of the app changes.
+## Creating an account
 
-## Setting up GitHub sign-in
+People sign up with a username, an email address and a password, and they have to accept the Code of Conduct. They are logged in straight away and are emailed a link to confirm their address.
 
-The "Continue with GitHub" button only appears when the environment has the
-credentials of a GitHub OAuth app. Each environment needs its own app because
-an OAuth app has a single callback URL.
+Nobody can apply to a session until their email is confirmed. Until then, their profile and the session pages offer to send the email again.
 
-1. On GitHub, open the organization's **Settings › Developer settings › OAuth Apps**
-   and click **New OAuth app**. See GitHub's documentation:
-   [Creating an OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app).
-2. Set **Homepage URL** to the site's address, such as ``https://staging.djangonaut.space``.
-3. Set **Authorization callback URL** to that address followed by
-   ``/accounts/github/login/callback/``, such as
-   ``https://staging.djangonaut.space/accounts/github/login/callback/``.
-4. Register the app, then generate a client secret. GitHub only shows it once.
-5. Set both values on the server:
+## Logging in
 
-   ```
-   # Staging
-   dokku config:set staging GITHUB_OAUTH_CLIENT_ID="..." GITHUB_OAUTH_CLIENT_SECRET="..."
+People log in with their username and password. If they forget the password, the login page can email them a link to choose a new one. After several wrong attempts, they have to wait a few minutes before trying again.
 
-   # Production
-   dokku config:set djangonaut-space GITHUB_OAUTH_CLIENT_ID="..." GITHUB_OAUTH_CLIENT_SECRET="..."
-   ```
+The admin sites use this same login page.
 
-To try it locally, create an app for the address you browse the site at, such
-as ``http://localhost:8000``, and put the two variables in your ``.env`` file.
+## Signing in with GitHub
 
-## Helping someone with their account
+The login page also offers "Continue with GitHub". The first time someone uses it, they are asked for a username and to accept the Code of Conduct, and an account is created for them without a password. If GitHub has already verified their email, they don't need to confirm it again.
 
-### Their confirmation email never arrives
+A GitHub account is never matched to an existing account by its email address. Someone who already has an account logs in with their password first, then connects GitHub from their profile. If they try GitHub first, they are told that an account with that email already exists.
 
-Nobody can apply to a session until their email is confirmed. **Resend Email**
-on their profile sends another one, but not within three minutes of the last.
-If it still doesn't reach them, a superuser can confirm the address for them:
-in the Django admin, open **Email addresses**, select theirs and run **Mark
-selected email addresses as verified**.
+## Two-factor authentication
 
-### Continuing with GitHub says "An account already exists with this email address"
+Anyone can turn this on from their profile. They scan a QR code with an authenticator app and are given recovery codes to keep somewhere safe. From then on, logging in asks for a code from the app, whether they used their password or GitHub. A recovery code can be used once in place of the app.
 
-They already have an account with a password and haven't connected GitHub to
-it. GitHub sign-in is tied to an account by connecting it, never by matching
-email addresses. They need to log in with their password, then use
-**Manage GitHub sign-in** on their profile.
+It is optional, with one exception: staff and superusers have to set it up before they can use either admin site. This isn't enforced in local development.
 
-### They signed up with GitHub and lost access to it
+## When someone is stuck
 
-Their account has no password. The **Forgotten your password?** link on the
-login page lets them set one.
-
-### They lost their authenticator app and recovery codes
-
-They can't get in on their own, and resetting the password doesn't remove the
-need for a code. Once you're sure you're talking to the owner of the account,
-a superuser can reset it:
-
-1. In the Django admin, go to **MFA › Authenticators** and search for their
-   username or email.
-2. Delete their authenticator. Their recovery codes are removed with it.
-
-They can then log in with their password and set up two-factor authentication
-again.
-
-## Staff accounts
-
-Two-factor authentication is optional, except that staff and superusers have
-to set it up before they can use ``/django-admin/`` or ``/admin/``. They're
-sent to the setup page when they first try. This is switched off when
-``DEBUG`` is on, so local development isn't affected.
-
-## Rate limits and the proxy
-
-allauth limits how often one IP address can try to log in, sign up or reset a
-password. Past the limit, people get a "429 Too Many Requests" page or a "too
-many failed login attempts" error for a few minutes.
-
-The app only ever sees requests coming from the reverse proxy, so it takes the
-visitor's address from the ``X-Forwarded-For`` header the proxy sets. That is
-``ALLAUTH_TRUSTED_PROXY_COUNT`` in ``indymeet/settings.py``. If the proxies in
-front of the app change, check that setting. With a wrong value every visitor
-can end up sharing one limit, which locks people out when the site is busy.
+- **They signed up with GitHub and can no longer use it.** "Forgotten your password?" on the login page lets them set a password.
+- **They lost their authenticator app and their recovery codes.** Once you are sure it is really them, a superuser can delete their authenticator in the Django admin, under MFA. They can then log in with their password and set it up again.
