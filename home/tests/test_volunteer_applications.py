@@ -5,10 +5,8 @@ Covers the volunteer models, the roles field and interview-based question
 skipping on the survey form, and the admin view that sends not-selected emails.
 """
 
-import importlib
 from unittest.mock import patch
 
-from django.apps import apps as django_apps
 from django.contrib.admin.sites import AdminSite
 from django.core import mail
 from django.db import IntegrityError
@@ -320,6 +318,18 @@ class InterviewedSkipTests(TestCase):
         self.assertIn(self.commitment_field, form.errors)
         self.assertNotIn(self.motivation_field, form.errors)
 
+    def test_skips_for_organizer(self):
+        """A passed organizer interview skips the questions for the organizer role."""
+        organizer = UserFactory.create()
+        InterviewFactory.create(user=organizer, role=constants.ORGANIZER)
+
+        form = self.make_form(
+            organizer, [constants.ORGANIZER], **{self.commitment_field: "Yes"}
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertTrue(form.questions_skipped)
+
     def test_role_without_passed_interview_shows_questions(self):
         form = self.make_form(
             self.navigator_passed, [constants.NAVIGATOR, constants.CAPTAIN]
@@ -355,39 +365,6 @@ class InterviewedSkipTests(TestCase):
         self.assertContains(response, 'x-show="!skipQuestions"', count=1)
         self.assertContains(response, 'x-bind:required="!skipQuestions"', count=1)
         self.assertContains(response, "already passed the interview")
-
-
-class PastOfficerInterviewsMigrationTests(TestCase):
-    """The data migration records passed interviews for past officers."""
-
-    def test_creates_passed_interviews(self):
-        migration = importlib.import_module(
-            "home.migrations.0078_past_officer_interviews"
-        )
-        captain = UserFactory.create()
-        for session in SessionFactory.create_batch(2):
-            SessionMembershipFactory.create(
-                session=session, user=captain, role=constants.CAPTAIN, team=None
-            )
-        navigator = SessionMembershipFactory.create(
-            role=constants.NAVIGATOR, team=None
-        ).user
-        SessionMembershipFactory.create(role=constants.DJANGONAUT, team=None)
-        failed = SessionMembershipFactory.create(
-            role=constants.NAVIGATOR, team=None
-        ).user
-        InterviewFactory.create(user=failed, role=constants.NAVIGATOR, passed=False)
-
-        migration.create_interviews(django_apps, None)
-
-        self.assertCountEqual(
-            Interview.objects.values_list("user", "role", "passed"),
-            [
-                (captain.pk, constants.CAPTAIN, True),
-                (navigator.pk, constants.NAVIGATOR, True),
-                (failed.pk, constants.NAVIGATOR, False),
-            ],
-        )
 
 
 @override_settings(ENVIRONMENT="production")

@@ -7,6 +7,8 @@ CAPTAIN = "Captain"
 NAVIGATOR = "Navigator"
 ORGANIZER = "Organizer"
 ROLES = frozenset({DJANGONAUT, CAPTAIN, NAVIGATOR, ORGANIZER})
+# URL slugs for the roles whose selection results are sent from the admin.
+OFFICER_ROLE_SLUGS = {role.lower(): role for role in (CAPTAIN, NAVIGATOR)}
 
 DEFAULT_AVAILABILITY_TIMEZONE = "UTC"
 
