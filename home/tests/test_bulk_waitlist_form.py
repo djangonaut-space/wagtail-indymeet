@@ -4,7 +4,7 @@ from home import constants
 from django.test import TestCase
 
 from accounts.factories import UserFactory
-from home.factories import SessionFactory, SurveyFactory
+from home.factories import SessionFactory, SurveyFactory, TeamFactory
 from home.forms import BulkWaitlistForm
 from home.models import SessionMembership, UserSurveyResponse, Waitlist
 
@@ -42,8 +42,9 @@ class BulkWaitlistFormTestCase(TestCase):
         self.assertTrue(form.is_valid(), form.errors)
 
         # Save and verify
-        count = form.save()
-        self.assertEqual(count, 2)
+        outcome = form.save()
+        self.assertEqual(outcome.waitlisted_count, 2)
+        self.assertEqual(outcome.removed_from_team_count, 0)
 
         # Verify database entries
         self.assertTrue(
@@ -81,8 +82,8 @@ class BulkWaitlistFormTestCase(TestCase):
         )
 
         self.assertTrue(form.is_valid(), form.errors)
-        count = form.save()
-        self.assertEqual(count, 1)
+        outcome = form.save()
+        self.assertEqual(outcome.waitlisted_count, 1)
 
         # Verify SessionMembership was deleted
         self.assertFalse(SessionMembership.objects.filter(id=membership.id).exists())
@@ -108,8 +109,8 @@ class BulkWaitlistFormTestCase(TestCase):
         )
 
         self.assertTrue(form.is_valid(), form.errors)
-        count = form.save()
-        self.assertEqual(count, 3)
+        outcome = form.save()
+        self.assertEqual(outcome.waitlisted_count, 3)
 
         # Verify user1's SessionMembership was deleted
         self.assertFalse(SessionMembership.objects.filter(id=membership.id).exists())
@@ -123,3 +124,53 @@ class BulkWaitlistFormTestCase(TestCase):
         self.assertTrue(
             Waitlist.objects.filter(user=self.user3, session=self.session).exists()
         )
+
+    def test_counts_only_memberships_on_a_team_as_removed_from_team(self):
+        """removed_from_team_count ignores memberships without a team."""
+        SessionMembership.objects.create(
+            user=self.user1,
+            session=self.session,
+            team=TeamFactory(session=self.session),
+            role=constants.DJANGONAUT,
+        )
+        SessionMembership.objects.create(
+            user=self.user2, session=self.session, role=constants.DJANGONAUT
+        )
+
+        form = BulkWaitlistForm(
+            data={"bulk_waitlist-user_ids": f"{self.user1.id},{self.user2.id}"},
+            session=self.session,
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        outcome = form.save()
+        self.assertEqual(outcome.waitlisted_count, 2)
+        self.assertEqual(outcome.removed_from_team_count, 1)
+
+    def test_rejects_users_who_did_not_apply(self):
+        """Only applicants to the session can be waitlisted."""
+        non_applicant = UserFactory(username="non_applicant")
+
+        form = BulkWaitlistForm(
+            data={"bulk_waitlist-user_ids": f"{self.user1.id},{non_applicant.id}"},
+            session=self.session,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn(str(non_applicant.id), form.errors["user_ids"][0])
+        self.assertIn("did not apply", form.errors["user_ids"][0])
+
+    def test_rejects_applicants_with_a_non_djangonaut_role(self):
+        """An organizer/navigator/captain's membership must not be deleted."""
+        membership = SessionMembership.objects.create(
+            user=self.user1, session=self.session, role=constants.NAVIGATOR
+        )
+
+        form = BulkWaitlistForm(
+            data={"bulk_waitlist-user_ids": f"{self.user1.id}"},
+            session=self.session,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("non-Djangonaut role", form.errors["user_ids"][0])
+        self.assertTrue(SessionMembership.objects.filter(id=membership.id).exists())

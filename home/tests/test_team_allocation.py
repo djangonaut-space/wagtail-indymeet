@@ -1428,6 +1428,36 @@ class ApplyAllocationTestCase(TestCase):
         self.assertEqual(membership2.team, self.team)
         self.assertEqual(membership2.role, constants.DJANGONAUT)
 
+    def test_skips_users_with_an_existing_membership(self):
+        """A candidate already in the session (e.g. a navigator) isn't counted."""
+        team_slot = TeamSlot(team=self.team, navigators=[], captain=None)
+        navigator = UserFactory(username="navigator")
+        SessionMembership.objects.create(
+            user=navigator, session=self.session, role=constants.NAVIGATOR
+        )
+        response = UserSurveyResponse.objects.create(
+            user=navigator, survey=self.survey, selection_rank=2, score=10
+        )
+        candidate = AllocationCandidate(
+            user=navigator,
+            selection_rank=2,
+            score=10,
+            response=response,
+            project_preferences=[],
+        )
+        allocation = AllocationState(
+            teams=[team_slot],
+            allocated_candidates=[(candidate, team_slot)],
+            candidates=[candidate],
+        )
+
+        stats = apply_allocation(allocation, self.session)
+
+        self.assertEqual(stats["created"], 0)
+        membership = SessionMembership.objects.get(user=navigator)
+        self.assertEqual(membership.role, constants.NAVIGATOR)
+        self.assertIsNone(membership.team)
+
     def test_returns_statistics(self):
         """Test that statistics are returned correctly."""
         team_slot = TeamSlot(team=self.team, navigators=[], captain=None)
