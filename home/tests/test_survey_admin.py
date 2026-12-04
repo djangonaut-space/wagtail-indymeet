@@ -83,7 +83,7 @@ class SurveyAdminCopyTest(TestCase):
         queryset = Survey.objects.filter(pk=self.survey.pk)
         self.admin.copy_survey(request, queryset)
 
-        copied = Survey.objects.exclude(pk=self.survey.pk).first()
+        copied = Survey.objects.get(name__startswith="Test Survey (Copied")
 
         self.assertEqual(
             copied.name, f"Test Survey (Copied - {timezone.now().date().isoformat()})"
@@ -94,7 +94,9 @@ class SurveyAdminCopyTest(TestCase):
             list(copied.questions.values_list("label", flat=True)),
             ["Email question", "Rating question"],
         )
-        self.assertEqual(Question.objects.all().count(), 4)
+        self.assertEqual(
+            Question.objects.filter(survey__in=[self.survey, copied]).count(), 4
+        )
 
 
 class SurveyCSVExportTest(TestCase):

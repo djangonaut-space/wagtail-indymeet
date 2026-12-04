@@ -6,6 +6,7 @@ Provides admin interfaces for:
 - Sending acceptance reminder emails
 - Sending team welcome emails
 - Sending final emails and certificates the scheduled task missed
+- Sending captain and navigator not-selected emails
 
 Email sending is handled asynchronously via background tasks.
 """
@@ -14,14 +15,24 @@ from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from home import tasks
 from home.forms import SendSessionResultsForm
-from home.models import Session, SessionMembership, UserSurveyResponse, Waitlist
+from home.models import (
+    Interview,
+    Session,
+    SessionMembership,
+    UserSurveyResponse,
+    VolunteerApplicationSurvey,
+    VolunteerRoleApplication,
+    Waitlist,
+)
+
+OFFICER_ROLE_SLUGS = {role.lower(): role for role, label in Interview.ROLES}
 
 
 @staff_member_required
@@ -262,3 +273,85 @@ def send_final_emails_view(request: HttpRequest, session_id: int) -> HttpRespons
     }
 
     return render(request, "admin/send_final_emails.html", context)
+
+
+@staff_member_required
+@require_http_methods(["GET", "POST"])
+def send_officer_results_view(
+    request: HttpRequest, session_id: int, role_slug: str
+) -> HttpResponse:
+    """
+    Admin view to send captain or navigator not-selected emails.
+
+    Captains and navigators are selected at different points before a session,
+    so each role's results are sent separately. Applicants with any membership
+    in the session were selected (possibly for another role) and aren't
+    emailed. Each application records when its email was sent, so sending
+    again only reaches applicants who haven't been emailed yet.
+    """
+    role = OFFICER_ROLE_SLUGS.get(role_slug)
+    if role is None:
+        raise Http404("Unknown officer role.")
+    session = get_object_or_404(
+        Session.objects.select_related("volunteer_application_survey__survey"),
+        pk=session_id,
+    )
+    try:
+        volunteer_application_survey = session.volunteer_application_survey
+    except VolunteerApplicationSurvey.DoesNotExist:
+        messages.error(
+            request,
+            f"'{session.title}' has no volunteer application survey. Create one "
+            "that links the session to its volunteer survey first.",
+        )
+        return redirect("admin:home_session_changelist")
+
+    applications = VolunteerRoleApplication.objects.for_session(session).filter(
+        role=role
+    )
+    not_selected = applications.not_selected()
+    unsent = list(
+        not_selected.rejection_unsent()
+        .with_interviewed()
+        .select_related("response__user")
+        .order_by("response__user__first_name", "response__user__email")
+    )
+
+    if request.method == "POST":
+        for application in unsent:
+            tasks.send_officer_rejected_email.enqueue(
+                volunteer_role_application_id=application.pk
+            )
+
+        messages.success(
+            request,
+            f"Successfully queued {len(unsent)} not selected {role} "
+            f"notification(s) for '{session.title}'.",
+        )
+        return redirect("admin:home_session_changelist")
+
+    context = {
+        "session": session,
+        "role": role,
+        "survey": volunteer_application_survey.survey,
+        "applicant_count": applications.count(),
+        "already_notified_count": not_selected.filter(
+            rejection_sent_at__isnull=False
+        ).count(),
+        "interviewed_users": [
+            application.response.user
+            for application in unsent
+            if application.interviewed
+        ],
+        "not_interviewed_users": [
+            application.response.user
+            for application in unsent
+            if not application.interviewed
+        ],
+        "opts": Session._meta,
+        "site_title": "Django site admin",
+        "site_header": "Django administration",
+        "has_view_permission": True,
+    }
+
+    return render(request, "admin/send_officer_results.html", context)

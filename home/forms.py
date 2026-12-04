@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 from datetime import date
 
 from django import forms
@@ -16,6 +17,7 @@ from django.db.models import Exists, OuterRef
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.safestring import mark_safe
+from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 
 from accounts.fields import GitHubUsernameField
@@ -24,6 +26,7 @@ from accounts.models import DiscordMember
 from accounts.models import UserProfile
 from home import constants
 from home.models import (
+    Interview,
     Question,
     Team,
     SessionMembership,
@@ -31,11 +34,13 @@ from home.models import (
     Waitlist,
     Testimonial,
     Session,
+    VolunteerRoleApplication,
 )
 from home.models import Survey
 from home.models import TypeField
 from home.models import UserQuestionResponse
 from home.models import UserSurveyResponse
+from home.fields import PreferenceField
 from home.availability import (
     calculate_overlap,
     calculate_team_overlap,
@@ -237,6 +242,101 @@ class BaseSurveyForm(forms.Form):
 
 
 class CreateUserSurveyResponseForm(BaseSurveyForm):
+    VOLUNTEER_ROLES_FIELD = "volunteer_roles"
+
+    def __init__(self, *args, survey: Survey, user: CustomUser, **kwargs) -> None:
+        super().__init__(*args, survey=survey, user=user, **kwargs)
+        self.interviewed_roles: list[str] = []
+        self.skippable_field_names: tuple[str, ...] = ()
+        if hasattr(survey, "volunteer_application_survey"):
+            self.fields[self.VOLUNTEER_ROLES_FIELD] = PreferenceField(
+                choices=VolunteerRoleApplication.ROLES,
+                preferences=VolunteerRoleApplication.Preference.choices,
+                label=_("Which roles are you applying for?"),
+                help_text=_(
+                    "Pick up to three roles in order of preference. "
+                    "Only a 1st choice is required."
+                ),
+            )
+            self.order_fields([self.VOLUNTEER_ROLES_FIELD])
+            self._setup_interviewed_skip()
+
+    @classmethod
+    def volunteer_roles_data(cls, roles: list[str]) -> dict[str, str]:
+        """Form data that picks ``roles`` in order of preference."""
+        return {
+            f"{cls.VOLUNTEER_ROLES_FIELD}_{preference}": role
+            for preference, role in enumerate(roles, start=1)
+        }
+
+    def _setup_interviewed_skip(self) -> None:
+        """Let volunteers skip questions marked ``skip_for_interviewed``.
+
+        This applies when they passed the interview for every role they pick.
+        The questions are hidden in the browser as roles change. On submission
+        they're made optional and their values dropped, so a hidden question
+        can't block the form or be saved.
+        """
+        self.interviewed_roles = list(
+            Interview.objects.filter(user=self.user, passed=True).values_list(
+                "role", flat=True
+            )
+        )
+        if not self.interviewed_roles:
+            return
+        self.skippable_field_names = tuple(
+            to_field_name(question)
+            for question in self.questions
+            if question.skip_for_interviewed
+        )
+        if not self.skippable_field_names:
+            return
+        role_widgets = self.fields[self.VOLUNTEER_ROLES_FIELD].widget.widgets
+        for index, widget in enumerate(role_widgets):
+            widget.attrs["x-model"] = f"roles[{index}]"
+        for name in self.skippable_field_names:
+            if self.fields[name].required:
+                # The browser won't submit a form with a hidden required input.
+                self.fields[name].widget.attrs["x-bind:required"] = "!skipQuestions"
+        if self.is_bound and self.questions_skipped:
+            self.data = self.data.copy()
+            for name in self.skippable_field_names:
+                self.fields[name].required = False
+                self.data.pop(name, None)
+
+    def _picked_roles(self) -> list[str]:
+        """The role picked for each preference, in order, with "" for none."""
+        field = self.fields[self.VOLUNTEER_ROLES_FIELD]
+        return field.widget.decompress(self[self.VOLUNTEER_ROLES_FIELD].value())
+
+    @property
+    def questions_skipped(self) -> bool:
+        """Whether the skippable questions are hidden for the picked roles."""
+        if not self.skippable_field_names:
+            return False
+        picked = [role for role in self._picked_roles() if role]
+        return bool(picked) and set(picked) <= set(self.interviewed_roles)
+
+    @property
+    def interviewed_skip_state(self) -> str:
+        """Alpine state for hiding the skippable questions as roles are picked."""
+        return json.dumps(
+            {
+                "roles": self._picked_roles(),
+                "interviewedRoles": self.interviewed_roles,
+            }
+        )
+
+    @property
+    def answered_questions(self) -> list[Question]:
+        """The questions to save answers for, leaving out skipped ones."""
+        if not self.questions_skipped:
+            return list(self.questions)
+        return [
+            question
+            for question in self.questions
+            if to_field_name(question) not in self.skippable_field_names
+        ]
 
     def clean(self):
         cleaned_data = super().clean()
@@ -263,13 +363,22 @@ class CreateUserSurveyResponseForm(BaseSurveyForm):
                 user_survey_response=user_survey_response,
                 value=get_response_value(cleaned_data, question),
             )
-            for question in self.questions
+            for question in self.answered_questions
         ]
         UserQuestionResponse.objects.bulk_create(
             question_responses,
             update_conflicts=True,
             update_fields=("value",),
             unique_fields=("question", "user_survey_response"),
+        )
+
+        VolunteerRoleApplication.objects.bulk_create(
+            VolunteerRoleApplication(
+                response=user_survey_response, role=role, preference=preference
+            )
+            for preference, role in enumerate(
+                cleaned_data.get(self.VOLUNTEER_ROLES_FIELD, []), start=1
+            )
         )
 
         # Save project preferences if provided and session exists
@@ -1218,6 +1327,42 @@ class SendSessionResultsForm(forms.Form):
     )
 
 
+class SessionAddForm(forms.ModelForm):
+    """Admin form for creating a session with only the fields needed up front.
+
+    The slug comes from the title. The application surveys and organizer
+    memberships are created when the session is saved, and the rest is filled
+    in on the change page as the session gets closer.
+    """
+
+    class Meta:
+        model = Session
+        fields = (
+            "title",
+            "short_name",
+            "description",
+            "start_date",
+            "end_date",
+            "invitation_date",
+            "application_start_date",
+            "application_end_date",
+            "available_projects",
+            "discord_invite_url",
+            "feedback_form_url",
+        )
+
+    def clean(self) -> dict:
+        cleaned_data = super().clean()
+        if title := cleaned_data.get("title"):
+            slug = slugify(title)
+            if Session.objects.filter(slug=slug).exists():
+                self.add_error(
+                    "title", _("A session with a title like this already exists.")
+                )
+            self.instance.slug = slug
+        return cleaned_data
+
+
 class MembershipAcceptanceForm(forms.Form):
     """Form for users to accept or decline their session membership."""
 
@@ -1375,6 +1520,16 @@ class SessionMembershipInlineForm(forms.ModelForm):
     class Meta:
         model = SessionMembership
         fields = "__all__"
+
+    def has_changed(self) -> bool:
+        """Save pre-filled rows on the add session page unless the user is cleared.
+
+        Django skips extra forms that match their initial values, which would
+        drop the default organizer rows when they're left as they are.
+        """
+        if self.instance.pk is None and self.initial:
+            return bool(self["user"].value())
+        return super().has_changed()
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

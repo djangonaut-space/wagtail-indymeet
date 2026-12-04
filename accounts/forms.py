@@ -121,7 +121,8 @@ class SignupForm(BaseSignupForm, AllauthSignupForm):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        if settings.LOAD_TESTING:
+        # The placeholder key that CI and a fresh local setup use can't be solved.
+        if settings.LOAD_TESTING or settings.RECAPTCHA_PUBLIC_KEY == "dummy_value":
             del self.fields["captcha"]
 
     def custom_signup(self, request: HttpRequest, user: CustomUser) -> None:

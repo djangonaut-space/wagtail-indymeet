@@ -12,6 +12,7 @@ from home import constants
 from home.models import (
     Announcement,
     Event,
+    Interview,
     Project,
     ProjectPreference,
     Question,
@@ -24,6 +25,8 @@ from home.models import (
     TypeField,
     UserQuestionResponse,
     UserSurveyResponse,
+    VolunteerApplicationSurvey,
+    VolunteerRoleApplication,
     Waitlist,
 )
 
@@ -106,6 +109,32 @@ class UserQuestionResponseFactory(factory.django.DjangoModelFactory):
     question = factory.SubFactory(QuestionFactory)
     value = factory.Sequence(lambda n: "Answer %d" % n)
     user_survey_response = factory.SubFactory(UserSurveyResponseFactory)
+
+
+class VolunteerApplicationSurveyFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = VolunteerApplicationSurvey
+
+    session = factory.SubFactory(SessionFactory)
+    survey = factory.SubFactory(SurveyFactory)
+
+
+class VolunteerRoleApplicationFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = VolunteerRoleApplication
+
+    response = factory.SubFactory(UserSurveyResponseFactory)
+    role = constants.NAVIGATOR
+    preference = VolunteerRoleApplication.Preference.FIRST
+
+
+class InterviewFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = Interview
+
+    user = factory.SubFactory(UserFactory)
+    role = constants.NAVIGATOR
+    passed = True
 
 
 class ProjectFactory(factory.django.DjangoModelFactory):

@@ -12,7 +12,7 @@
   </p>
 
   <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
-    You can view and edit your responses at any time by clicking the button below:
+    {% if response.is_editable %}You can view and edit your responses at any time by clicking the button below:{% else %}You can view your responses by clicking the button below:{% endif %}
   </p>
 {% endblock before_cta %}
 

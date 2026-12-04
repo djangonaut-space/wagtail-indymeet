@@ -14,7 +14,7 @@ from accounts.models import CustomUser
 from home import constants
 
 
-@override_settings(ENVIRONMENT="production")
+@override_settings(ENVIRONMENT="production", RECAPTCHA_PUBLIC_KEY="site-key")
 @patch("django_recaptcha.fields.ReCaptchaField.validate", return_value=True)
 class SignUpViewTests(TestCase):
     def setUp(self):
@@ -114,6 +114,18 @@ class SignUpViewTests(TestCase):
 
                 self.assertIn(field, response.context["form"].errors)
                 self.assertFalse(CustomUser.objects.exists())
+
+    @override_settings(RECAPTCHA_PUBLIC_KEY="dummy_value")
+    def test_placeholder_captcha_key_skips_only_the_captcha(self, mock_captcha):
+        data = self.signup_data()
+        del data["g-recaptcha-response"]
+
+        self.assertNotIn("captcha", self.client.get(self.url).context["form"].fields)
+        self.client.post(self.url, data)
+
+        mock_captcha.assert_not_called()
+        self.assertFalse(CustomUser.objects.get().profile.email_confirmed)
+        self.assertEqual(len(mail.outbox), 1)
 
     @override_settings(LOAD_TESTING=True)
     def test_load_testing_skips_the_captcha_and_email_confirmation(self, mock_captcha):

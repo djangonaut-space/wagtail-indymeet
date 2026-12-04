@@ -1,0 +1,58 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block content %}
+<h1>Send {{ role }} Not Chosen Notifications - {{ session.title }}</h1>
+
+<div class="module">
+    <h2>Summary</h2>
+    <p>Applicants are users who applied for {{ role }} in <strong>{{ survey.name }}</strong>.</p>
+    <ul>
+        <li><strong>Not selected, interviewed:</strong> {{ interviewed_users|length }} applicant(s) interviewed for {{ role }}</li>
+        <li><strong>Not selected, not interviewed:</strong> {{ not_interviewed_users|length }} applicant(s)</li>
+        <li><strong>Already emailed:</strong> {{ already_notified_count }} applicant(s)</li>
+    </ul>
+    <p><strong>Total applicants:</strong> {{ applicant_count }}</p>
+    <p class="help">Applicants with any role in this session are not emailed. Selected {{ role }}s are contacted directly. Applicants who were already emailed aren't emailed again. Interviewed applicants get an email that acknowledges their interview.</p>
+</div>
+
+<div class="module">
+    <h2>Not selected, interviewed</h2>
+    <ul>
+        {% for user in interviewed_users %}
+        <li>{{ user.get_full_name|default:user.email }} ({{ user.email }})</li>
+        {% empty %}
+        <li>None</li>
+        {% endfor %}
+    </ul>
+    <h2>Not selected, not interviewed</h2>
+    <ul>
+        {% for user in not_interviewed_users %}
+        <li>{{ user.get_full_name|default:user.email }} ({{ user.email }})</li>
+        {% empty %}
+        <li>None</li>
+        {% endfor %}
+    </ul>
+</div>
+
+{% if not interviewed_users and not not_interviewed_users %}
+<div class="messagelist">
+    <div class="error">
+        No emails will be sent because every {{ role }} applicant to {{ survey.name }} has a role in this session or was already emailed.
+    </div>
+</div>
+<p><a href="{% url 'admin:home_session_changelist' %}" class="button">Back to Session List</a></p>
+{% else %}
+<form method="post">
+    {% csrf_token %}
+
+    <p><strong>Are you sure you want to send these notifications?</strong></p>
+
+    <div class="submit-row">
+        <input type="submit" value="Send Notifications" class="default" />
+        <a href="{% url 'admin:home_session_changelist' %}" class="button cancel-link">Cancel</a>
+    </div>
+</form>
+{% endif %}
+
+{% endblock %}

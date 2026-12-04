@@ -43,6 +43,19 @@ def model_admin(admin_site):
 
 @pytest.mark.django_db
 class TestTutorialEvaluationSessionFilter:
+    def test_lookups(self, model_admin, mock_request):
+        """Choices are (id, title) pairs so the admin labels them by title."""
+        session = SessionFactory(
+            title="Filter Session", application_survey=SurveyFactory()
+        )
+        filter_instance = TutorialEvaluationSessionFilter(
+            mock_request, {}, TutorialEvaluation, model_admin
+        )
+
+        lookups = filter_instance.lookups(mock_request, model_admin)
+
+        assert lookups == [(session.id, "Filter Session")]
+
     def test_filter_shows_evaluations_for_selected_session(
         self, model_admin, mock_request
     ):

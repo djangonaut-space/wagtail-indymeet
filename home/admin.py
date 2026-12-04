@@ -11,11 +11,14 @@ from django.db.models import (
     Count,
     Exists,
     F,
+    IntegerField,
     Max,
     OuterRef,
     Prefetch,
+    Q,
     QuerySet,
     TextField,
+    Value,
 )
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
@@ -45,6 +48,7 @@ from . import preview_email, tasks
 from .availability import AvailabilityWindow, find_best_one_hour_windows_with_roles
 from .forms import (
     CollectStatsForm,
+    SessionAddForm,
     SessionMembershipInlineForm,
     SurveyCSVExportForm,
     SurveyCSVImportForm,
@@ -53,6 +57,7 @@ from .models import (
     Announcement,
     Event,
     EventCalendarInvite,
+    Interview,
     Project,
     ProjectPreference,
     Question,
@@ -65,6 +70,8 @@ from .models import (
     Testimonial,
     TutorialEvaluation,
     UserQuestionResponse,
+    VolunteerApplicationSurvey,
+    VolunteerRoleApplication,
     Waitlist,
 )
 from .models import UserSurveyResponse as UserSurveyResponseModel
@@ -77,6 +84,7 @@ from .views.session_discord import (
 from .views.session_notifications import (
     send_acceptance_reminders_view,
     send_final_emails_view,
+    send_officer_results_view,
     send_session_results_view,
     send_team_welcome_emails_view,
 )
@@ -615,6 +623,16 @@ class UserWithMembershipFilter(admin.SimpleListFilter):
         return queryset
 
 
+def default_organizers_initial() -> list[dict]:
+    """Initial membership rows for a new session: every active superuser organizes."""
+    return [
+        {"user": user_id, "role": constants.ORGANIZER, "accepted": True}
+        for user_id in User.objects.filter(
+            is_superuser=True, is_active=True
+        ).values_list("pk", flat=True)
+    ]
+
+
 class SessionMembershipInline(admin.TabularInline):
     model = SessionMembership
     form = SessionMembershipInlineForm
@@ -628,6 +646,12 @@ class SessionMembershipInline(admin.TabularInline):
     )
     autocomplete_fields = ["user"]
     extra = 0
+
+    def get_extra(self, request, obj=None, **kwargs) -> int:
+        """Leave room for the default organizer rows on the add session page."""
+        if obj is None:
+            return len(default_organizers_initial())
+        return super().get_extra(request, obj, **kwargs)
 
     def get_queryset(self, request):
         """Filter memberships to only those for organized sessions."""
@@ -964,10 +988,35 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "discord_actions",
     )
 
+    def get_fields(self, request, obj=None):
+        if obj is None:
+            return SessionAddForm.Meta.fields
+        return super().get_fields(request, obj)
+
+    def get_form(self, request, obj=None, **kwargs):
+        if obj is None:
+            kwargs["form"] = SessionAddForm
+        return super().get_form(request, obj, **kwargs)
+
+    def get_formset_kwargs(self, request, obj, inline, prefix) -> dict:
+        kwargs = super().get_formset_kwargs(request, obj, inline, prefix)
+        if obj.pk is None and isinstance(inline, SessionMembershipInline):
+            kwargs["initial"] = default_organizers_initial()
+        return kwargs
+
     @admin.display(description="Form Teams")
     def form_teams(self, obj):
         href = reverse("admin:session_form_teams", kwargs={"session_id": obj.id})
-        return mark_safe(f'<a href="{href}">Form Teams</a>')
+        links = format_html('<a href="{}">Form Teams</a>', href)
+        # Only set for superusers, see get_queryset.
+        if obj.annotated_volunteer_survey_id:
+            applicants_href = reverse("admin:home_usersurveyresponse_changelist")
+            links += format_html(
+                '<br><a href="{}?survey__id__exact={}">Volunteer applicants</a>',
+                applicants_href,
+                obj.annotated_volunteer_survey_id,
+            )
+        return links
 
     @admin.display(description="GitHub Stats")
     def collect_stats(self, obj):
@@ -977,6 +1026,16 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     @admin.display(description="Email Actions")
     def email_actions(self, obj):
         actions = [
+            (
+                "Send navigator results (not chosen)",
+                reverse(
+                    "admin:session_send_officer_results", args=[obj.id, "navigator"]
+                ),
+            ),
+            (
+                "Send captain results (not chosen)",
+                reverse("admin:session_send_officer_results", args=[obj.id, "captain"]),
+            ),
             (
                 "Send application results",
                 reverse("admin:session_send_results", args=[obj.id]),
@@ -1063,6 +1122,11 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 name="session_send_final_emails",
             ),
             path(
+                "<int:session_id>/send-officer-results/<slug:role_slug>/",
+                self.admin_site.admin_view(send_officer_results_view),
+                name="session_send_officer_results",
+            ),
+            path(
                 "<int:session_id>/discord-setup/",
                 self.admin_site.admin_view(discord_setup_view),
                 name="session_discord_setup",
@@ -1115,7 +1179,10 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         self.message_user(request, message, messages.SUCCESS)
 
     def save_related(self, request, form, formsets, change) -> None:
-        """Show reminder for superuser organizers to review group permissions."""
+        """Show reminder for superuser organizers to review group permissions.
+
+        A new session also gets copies of the base application surveys.
+        """
         current_organizer_count = set(
             form.instance.session_memberships.organizers().values_list("id", flat=True)
         )
@@ -1139,9 +1206,29 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 )
                 self.message_user(request, message, messages.INFO)
 
+        if change:
+            return
+        for slug in form.instance.copy_base_surveys():
+            self.message_user(
+                request,
+                f"No survey with the slug '{slug}' exists, so none was copied for "
+                "this session. Set it up by hand.",
+                messages.WARNING,
+            )
+
     def get_queryset(self, request):
         """Filter sessions to only those the user organizes."""
-        return super().get_queryset(request).for_admin_site(request.user)
+        volunteer_survey_id = (
+            F("volunteer_application_survey__survey_id")
+            if request.user.is_superuser
+            else Value(None, output_field=IntegerField())
+        )
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(annotated_volunteer_survey_id=volunteer_survey_id)
+            .for_admin_site(request.user)
+        )
 
 
 @admin.register(Announcement)
@@ -1352,6 +1439,7 @@ class QuestionInline(admin.StackedInline):
         "ordering",
         "required",
         "sensitive",
+        "skip_for_interviewed",
         "type_field",
         "choices",
         "help_text",
@@ -1378,6 +1466,7 @@ class QuestionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "ordering",
         "required",
         "sensitive",
+        "skip_for_interviewed",
         "type_field",
         "choices",
         "help_text",
@@ -1563,27 +1652,7 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         """
         copied_count = 0
         for survey in queryset:
-            # Get all questions before copying the survey
-            questions = list(survey.questions.all())
-
-            # Copy the survey
-            survey.pk = None
-            survey.id = None
-            survey.name = (
-                f"{survey.name} (Copied - {timezone.now().date().isoformat()})"
-            )
-            survey.slug = ""  # Will be auto-generated on save
-            survey.session = None  # New copy not attached to any session
-            survey.save()
-
-            # Copy all questions
-            for question in questions:
-                question.pk = None
-                question.id = None
-                question.survey = survey
-                question.key = ""  # Will be auto-generated on save
-                question.save()
-
+            survey.copy(f"{survey.name} (Copied - {timezone.now().date().isoformat()})")
             copied_count += 1
 
         self.message_user(
@@ -1699,12 +1768,11 @@ class TutorialEvaluationSessionFilter(admin.SimpleListFilter):
     parameter_name = "session"
 
     def lookups(self, request, model_admin):
-        sessions = (
+        return list(
             Session.objects.filter(application_survey__isnull=False)
             .order_by("-application_start_date")
-            .values("id", "title")
+            .values_list("id", "title")
         )
-        return list(sessions)
 
     def queryset(self, request, queryset):
         if self.value():
@@ -1847,19 +1915,32 @@ class SessionFilter(admin.SimpleListFilter):
     parameter_name = "session"
 
     def lookups(self, request, model_admin):
-        """Return list of sessions that have application surveys."""
-        sessions = (
-            Session.objects.filter(application_survey__isnull=False)
+        """Return the sessions that have a Djangonaut or volunteer application."""
+        return list(
+            Session.objects.filter(
+                Q(application_survey__isnull=False)
+                | Q(volunteer_application_survey__isnull=False)
+            )
+            .for_admin_site(request.user)
             .order_by("-application_start_date")
-            .values("id", "title")
+            .values_list("id", "title")
         )
-        return list(sessions)
 
     def queryset(self, request, queryset):
-        """Filter the queryset based on selected session."""
+        """Filter to responses to the session's Djangonaut or volunteer application."""
         if self.value():
-            return queryset.filter(survey__application_session__id=self.value())
+            return queryset.filter(
+                Q(survey__application_session__id=self.value())
+                | Q(survey__volunteer_application_survey__session_id=self.value())
+            )
         return queryset
+
+
+class VolunteerRoleApplicationInline(admin.TabularInline):
+    model = VolunteerRoleApplication
+    extra = 0
+    fields = ("preference", "role", "rejection_sent_at")
+    readonly_fields = ("rejection_sent_at",)
 
 
 @admin.register(UserSurveyResponseModel)
@@ -1871,6 +1952,7 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     ]
     list_display = [
         "survey_name",
+        "user_name",
         "user_email",
         "project_preferences",
         "created_at",
@@ -1886,8 +1968,34 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "user__first_name",
         "user__last_name",
     ]
-    inlines = [TutorialEvaluationInline, UserQuestionResponseInline]
-    actions = ["evaluate_tutorial_submission_action"]
+    inlines = [
+        VolunteerRoleApplicationInline,
+        TutorialEvaluationInline,
+        UserQuestionResponseInline,
+    ]
+    actions = (
+        "evaluate_tutorial_submission_action",
+        "mark_passed_captain_interview",
+        "mark_failed_captain_interview",
+        "mark_passed_navigator_interview",
+        "mark_failed_navigator_interview",
+    )
+
+    def _record_interview(
+        self, request, queryset: QuerySet, role: str, passed: bool
+    ) -> None:
+        """Record the interview result for the users who wrote the selected responses."""
+        user_ids = set(queryset.values_list("user_id", flat=True))
+        for user_id in user_ids:
+            Interview.objects.update_or_create(
+                user_id=user_id, role=role, defaults={"passed": passed}
+            )
+        result = "passed" if passed else "not passed"
+        self.message_user(
+            request,
+            f"Recorded {role} interview as {result} for {len(user_ids)} user(s).",
+            messages.SUCCESS,
+        )
 
     def get_queryset(self, request):
         return (
@@ -1897,22 +2005,42 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
                 annotated_survey_name=F("survey__name"),
                 annotated_user_email=F("user__email"),
             )
-            .select_related("survey__application_session")
+            .select_related("user", "survey__application_session")
             .prefetch_related(
                 Prefetch(
                     "user__project_preferences",
                     queryset=ProjectPreference.objects.select_related("project"),
                     to_attr="prefetched_project_preferences",
-                )
+                ),
+                "volunteer_role_applications",
             )
             .for_admin_site(request.user)
         )
 
+    def get_list_display(self, request: HttpRequest) -> list[str]:
+        """Only superusers can see volunteer responses, so only they need the roles."""
+        list_display = list(super().get_list_display(request))
+        if request.user.is_superuser:
+            list_display.insert(list_display.index("user_email") + 1, "volunteer_roles")
+        return list_display
+
     def survey_name(self, obj):
         return obj.annotated_survey_name
 
+    @admin.display(description="Name", ordering="user__first_name")
+    def user_name(self, obj) -> str:
+        return obj.user.get_full_name()
+
     def user_email(self, obj):
         return obj.annotated_user_email
+
+    @admin.display(description="Volunteer roles")
+    def volunteer_roles(self, obj) -> str:
+        """The roles the volunteer applied for, most preferred first."""
+        return ", ".join(
+            application.get_role_display()
+            for application in obj.volunteer_role_applications.all()
+        )
 
     @admin.display(description="Project Preferences")
     def project_preferences(self, obj):
@@ -1943,3 +2071,61 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
             "each response shortly.",
             messages.SUCCESS,
         )
+
+    @admin.action(description="Record captain interview as passed")
+    def mark_passed_captain_interview(self, request, queryset: QuerySet) -> None:
+        self._record_interview(request, queryset, constants.CAPTAIN, True)
+
+    @admin.action(description="Record captain interview as not passed")
+    def mark_failed_captain_interview(self, request, queryset: QuerySet) -> None:
+        self._record_interview(request, queryset, constants.CAPTAIN, False)
+
+    @admin.action(description="Record navigator interview as passed")
+    def mark_passed_navigator_interview(self, request, queryset: QuerySet) -> None:
+        self._record_interview(request, queryset, constants.NAVIGATOR, True)
+
+    @admin.action(description="Record navigator interview as not passed")
+    def mark_failed_navigator_interview(self, request, queryset: QuerySet) -> None:
+        self._record_interview(request, queryset, constants.NAVIGATOR, False)
+
+
+class SuperuserOnlyAdminMixin:
+    """Hide a model from everyone but superusers, whatever their group permissions.
+
+    Volunteer applications and interviews are kept from session organizers, who
+    may be applying themselves.
+    """
+
+    def has_module_permission(self, request: HttpRequest) -> bool:
+        return request.user.is_superuser
+
+    def has_view_permission(self, request: HttpRequest, obj=None) -> bool:
+        return request.user.is_superuser
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return request.user.is_superuser
+
+    def has_change_permission(self, request: HttpRequest, obj=None) -> bool:
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request: HttpRequest, obj=None) -> bool:
+        return request.user.is_superuser
+
+
+@admin.register(VolunteerApplicationSurvey)
+class VolunteerApplicationSurveyAdmin(
+    SuperuserOnlyAdminMixin, DescriptiveSearchMixin, admin.ModelAdmin
+):
+    list_display = ("session", "survey")
+    autocomplete_fields = ("survey",)
+    list_select_related = ("session", "survey")
+    search_fields = ("session__title", "survey__name")
+
+
+@admin.register(Interview)
+class InterviewAdmin(SuperuserOnlyAdminMixin, DescriptiveSearchMixin, admin.ModelAdmin):
+    list_display = ("user", "role", "passed", "interviewed_on")
+    list_filter = ("role", "passed")
+    list_select_related = ("user",)
+    autocomplete_fields = ("user",)
+    search_fields = ("user__email", "user__first_name", "user__last_name")

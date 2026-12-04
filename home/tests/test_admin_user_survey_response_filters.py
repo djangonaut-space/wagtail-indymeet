@@ -2,9 +2,12 @@ import pytest
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
 from django.test import RequestFactory
+from django.urls import reverse
+from pytest_django.asserts import assertContains
 
 from home import constants
 from home.admin import (
+    SessionFilter,
     UserSurveyResponseAdmin,
     WaitlistStatusFilter,
     SelectionStatusFilter,
@@ -14,6 +17,7 @@ from home.factories import (
     SessionMembershipFactory,
     SurveyFactory,
     UserSurveyResponseFactory,
+    VolunteerApplicationSurveyFactory,
     WaitlistFactory,
 )
 from home.models import SessionMembership, UserSurveyResponse
@@ -244,3 +248,47 @@ class TestSelectionStatusFilter:
 
         # Should return all responses
         assert filtered_queryset.count() == 2
+
+
+@pytest.mark.django_db
+class TestSessionFilter:
+    """Tests for the SessionFilter on the survey response changelist."""
+
+    @pytest.fixture
+    def session(self):
+        session = SessionFactory.create(
+            title="Filter Session", application_survey=SurveyFactory.create()
+        )
+        VolunteerApplicationSurveyFactory.create(
+            session=session, survey=SurveyFactory.create(session=session)
+        )
+        return session
+
+    def test_choices(self, client, mock_request, session):
+        """Each session is a choice labelled with its title."""
+        client.force_login(mock_request.user)
+
+        response = client.get(reverse("admin:home_usersurveyresponse_changelist"))
+
+        assertContains(response, f'href="?session={session.pk}"')
+        assertContains(response, "Filter Session")
+
+    def test_includes_volunteer_responses(self, model_admin, mock_request, session):
+        """Responses to both the Djangonaut and volunteer applications match."""
+        djangonaut = UserSurveyResponseFactory.create(survey=session.application_survey)
+        volunteer = UserSurveyResponseFactory.create(
+            survey=session.volunteer_application_survey.survey
+        )
+        UserSurveyResponseFactory.create()
+        filter_instance = SessionFilter(
+            mock_request,
+            {"session": [str(session.pk)]},
+            UserSurveyResponse,
+            model_admin,
+        )
+
+        filtered = filter_instance.queryset(
+            mock_request, UserSurveyResponse.objects.all()
+        )
+
+        assert set(filtered) == {djangonaut, volunteer}
