@@ -173,7 +173,8 @@ VOLUNTEER_QUESTIONS = [
         "you like to work on?",
         "type_field": "TEXT_AREA",
         "help_text": "If there's more than one, please add each on a new line. If "
-        "you aren't applying to be a navigator, write N/A.",
+        "you aren't applying to be a navigator, leave this blank.",
+        "required": False,
     },
     {
         "label": "Have you set your availability at "
