@@ -94,7 +94,7 @@ class VolunteerRoleApplication(BaseModel):
 
 
 class Interview(BaseModel):
-    """The result of a volunteer's interview for an officer role.
+    """The result of a volunteer's interview for a volunteer role.
 
     Interviews aren't repeated across sessions, so each user has at most one
     per role. Volunteers who passed can skip survey questions marked
@@ -104,6 +104,7 @@ class Interview(BaseModel):
     ROLES = (
         (constants.CAPTAIN, _("Captain")),
         (constants.NAVIGATOR, _("Navigator")),
+        (constants.ORGANIZER, _("Organizer")),
     )
 
     user = models.ForeignKey(

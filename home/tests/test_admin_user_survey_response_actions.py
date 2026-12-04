@@ -93,6 +93,8 @@ class UserSurveyResponseAdminInterviewActionsTests(TestCase):
             ("mark_failed_captain_interview", constants.CAPTAIN, False),
             ("mark_passed_navigator_interview", constants.NAVIGATOR, True),
             ("mark_failed_navigator_interview", constants.NAVIGATOR, False),
+            ("mark_passed_organizer_interview", constants.ORGANIZER, True),
+            ("mark_failed_organizer_interview", constants.ORGANIZER, False),
         ]
         for action, role, passed in cases:
             with self.subTest(action=action):

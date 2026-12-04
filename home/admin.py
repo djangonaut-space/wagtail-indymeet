@@ -1979,6 +1979,8 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "mark_failed_captain_interview",
         "mark_passed_navigator_interview",
         "mark_failed_navigator_interview",
+        "mark_passed_organizer_interview",
+        "mark_failed_organizer_interview",
     )
 
     def _record_interview(
@@ -2087,6 +2089,14 @@ class UserSurveyResponseAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     @admin.action(description="Record navigator interview as not passed")
     def mark_failed_navigator_interview(self, request, queryset: QuerySet) -> None:
         self._record_interview(request, queryset, constants.NAVIGATOR, False)
+
+    @admin.action(description="Record organizer interview as passed")
+    def mark_passed_organizer_interview(self, request, queryset: QuerySet) -> None:
+        self._record_interview(request, queryset, constants.ORGANIZER, True)
+
+    @admin.action(description="Record organizer interview as not passed")
+    def mark_failed_organizer_interview(self, request, queryset: QuerySet) -> None:
+        self._record_interview(request, queryset, constants.ORGANIZER, False)
 
 
 class SuperuserOnlyAdminMixin:

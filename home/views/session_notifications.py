@@ -20,10 +20,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from home import tasks
+from home import constants, tasks
 from home.forms import SendSessionResultsForm
 from home.models import (
-    Interview,
     Session,
     SessionMembership,
     UserSurveyResponse,
@@ -31,8 +30,6 @@ from home.models import (
     VolunteerRoleApplication,
     Waitlist,
 )
-
-OFFICER_ROLE_SLUGS = {role.lower(): role for role, label in Interview.ROLES}
 
 
 @staff_member_required
@@ -289,7 +286,7 @@ def send_officer_results_view(
     emailed. Each application records when its email was sent, so sending
     again only reaches applicants who haven't been emailed yet.
     """
-    role = OFFICER_ROLE_SLUGS.get(role_slug)
+    role = constants.OFFICER_ROLE_SLUGS.get(role_slug)
     if role is None:
         raise Http404("Unknown officer role.")
     session = get_object_or_404(
