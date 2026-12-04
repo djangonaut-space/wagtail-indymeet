@@ -12,6 +12,7 @@ from django.contrib import messages
 from home import constants
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import permission_required
+from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Prefetch, F
 from django.http import HttpRequest, HttpResponse
@@ -131,23 +132,20 @@ def add_to_waitlist(request: HttpRequest, session_id: int) -> HttpResponse:
 
     waitlist_form = BulkWaitlistForm(request.POST, session=session)
     if waitlist_form.is_valid():
-        users_with_memberships = waitlist_form.cleaned_data.get(
-            "users_with_memberships", []
-        )
+        outcome = waitlist_form.save()
 
-        waitlisted_count = waitlist_form.save()
-        removed_count = len(users_with_memberships)
-
-        if removed_count > 0:
+        if outcome.removed_from_team_count > 0:
             messages.success(
                 request,
-                f"Successfully removed {removed_count} user(s) from their teams and "
-                f"added {waitlisted_count} user(s) to the waitlist.",
+                f"Successfully removed {outcome.removed_from_team_count} user(s) "
+                f"from their teams and added {outcome.waitlisted_count} user(s) "
+                "to the waitlist.",
             )
         else:
             messages.success(
                 request,
-                f"Successfully added {waitlisted_count} user(s) to the waitlist.",
+                f"Successfully added {outcome.waitlisted_count} user(s) to the "
+                "waitlist.",
             )
     else:
         # Add form errors as messages
@@ -178,11 +176,15 @@ def calculate_overlap_ajax(request: HttpRequest, session_id: int) -> HttpRespons
     )
     # Validate form
     form = OverlapAnalysisForm(request.POST, session=session)
+    context = {"form": form}
     if form.is_valid():
-        # Get overlap analysis context from form
-        context = form.get_overlap_context()
-    else:
-        context = {"form": form}
+        try:
+            if form.cleaned_data["analysis_type"] == "overlap-navigator":
+                context = {"navigator_overlap": form.calculate_navigator_overlap()}
+            else:
+                context = {"captain_overlap": form.calculate_captain_overlap()}
+        except ValidationError as exc:
+            form.add_error(None, exc)
     return render(request, "admin/partials/overlap_results.html", context)
 
 

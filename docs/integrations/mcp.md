@@ -1,6 +1,6 @@
 # MCP (Model Context Protocol) Integration
 
-An MCP server at `/mcp/team-formation/` lets an AI client do everything the "Form Teams" admin page does: list/filter applicants, compare availability, assign teams, waitlist applicants, and run auto-allocation. It never returns applicant emails or survey answer text — see `home/mcp.py` for the full tool list and what each one does.
+An MCP server at `/mcp/team-formation/` lets an AI client do everything the "Form Teams" admin page does: list/filter applicants, compare availability, assign teams, waitlist applicants, and run auto-allocation. It identifies people by user ID only, and never returns names, emails or survey answer text — see `home/mcp.py` for the full tool list and what each one does.
 
 ## Set up in Claude Code (or another developer tool)
 
@@ -42,3 +42,19 @@ Just ask in plain language, e.g.:
 - "Run auto-allocation for this session as a preview first."
 
 For anything involving an applicant's actual written answers, the assistant will give you a link into the admin instead of reading them itself — open that link to review the content yourself.
+
+## How it's built
+
+The MCP tools reuse the forms behind the "Form Teams" admin page, so the team formation rules live in one place, `home/forms.py`:
+
+```
+admin views ── bind to request.POST ──┐
+                                      ├──> BulkTeamAssignmentForm, BulkWaitlistForm,
+MCP tools ──── bind to tool params ───┘    OverlapAnalysisForm ──> models
+```
+
+- The forms enforce the rules: only applicants without a navigator, captain or organizer role can be assigned or waitlisted, project preferences must include the team's project, and overlap thresholds come from `Team.MIN_NAVIGATOR_MEETING_HOURS` and `Team.MIN_CAPTAIN_OVERLAP_HOURS`.
+- Overlap calculations and the waitlist action return dataclasses from `home/dataclasses.py`, which both the admin templates and the MCP tools read.
+- Each MCP tool binds a form with `_bind_form`, which formats its arguments as if they'd been POSTed. Validation errors become `ToolError`s. A form error that would name people carries a `code` and the user IDs in its `params`, and the MCP builds its own ID-only message from them (see `_error_message` in `home/mcp.py`).
+
+To add a rule, change the form. Both the admin page and the MCP pick it up. If its error message names people, give it a `code` and handle that code in `_error_message`.

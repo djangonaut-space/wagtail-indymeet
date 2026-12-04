@@ -1,32 +1,39 @@
 """MCP tools mirroring the "Form Teams" admin workflow (home.views.team_formation).
 
-Tools never return applicant emails or survey answer text; they link to the
-admin instead. Every tool requires the ``home.form_team`` permission and is
-scoped to sessions the caller organizes.
+Tools bind the same forms the admin views use, so the team-formation rules
+live in one place (``home.forms``). Tools identify people by user ID only:
+they never return names, emails or survey answer text, and link to the admin
+for a human to read those. Every tool requires the ``home.form_team``
+permission and is scoped to sessions the caller organizes.
 """
 
-from typing import Literal
+from typing import Literal, NoReturn
 
 import msgspec
+from django import forms
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django_mcpz.bearer_tokens.auth import token_auth
 from django_mcpz.oauth.auth import oauth_auth
 from django_mcpz.server import MCPServer, ToolError
 
-from accounts.models import CustomUser
-from home.forms import BulkTeamAssignmentForm, BulkWaitlistForm, OverlapAnalysisForm
-from home.models import Session, SessionMembership
+from home.forms import (
+    BaseTeamForm,
+    BulkTeamAssignmentForm,
+    BulkWaitlistForm,
+    OverlapAnalysisForm,
+)
+from home.models import Session, Team
 from home.team_allocation import allocate_teams_bounded_search, apply_allocation
 from home.views.team_formation import get_filtered_applicants, get_teams_with_statistics
 
 FORM_TEAM_PERMISSION = "home.form_team"
 
 
-def _bearer_token_or_oauth(request: HttpRequest):
+def _bearer_token_or_oauth(request: HttpRequest) -> HttpResponse | None:
     """Bearer token (Claude Code) or OAuth (ChatGPT, Claude.ai)."""
     if token_auth(request) is None:
         return None
@@ -50,36 +57,11 @@ server = MCPServer(
         "and waitlist_users to act on that, and auto_allocate_teams to run the "
         "allocation algorithm. Tools never return an applicant's survey answer "
         "text directly; use the application_admin_url they return to open the "
-        "full response in the admin when a human needs to read it."
+        "full response in the admin when a human needs to read it. People are "
+        "identified by user ID only, never by name or email."
     ),
     auth=_bearer_token_or_oauth,
 )
-
-
-def _display_name(user: CustomUser) -> str:
-    """'First L.' - never the email address."""
-    first_name = user.first_name.strip()
-    last_initial = user.last_name.strip()[:1]
-    if first_name and last_initial:
-        return f"{first_name} {last_initial}."
-    return first_name or user.username
-
-
-def _project_preference_mismatch_message(
-    session: Session, team, user_ids: list[int]
-) -> str | None:
-    """Rebuilds BulkTeamAssignmentForm's mismatch error without emails."""
-    mismatched = CustomUser.objects.filter(
-        id__in=user_ids
-    ).with_invalid_project_preference(project=team.project, session=session)
-    names = ", ".join(_display_name(user) for user in mismatched)
-    if not names:
-        return None
-    return (
-        f"The following applicants have not selected '{team.project.name}' as a "
-        f"preference: {names}. Applicants with no preferences can be assigned to "
-        "any project."
-    )
 
 
 def _absolute(request: HttpRequest, url: str) -> str:
@@ -92,9 +74,38 @@ def _get_session(request: HttpRequest, session_id: int) -> Session:
     )
 
 
-def _form_errors(form) -> str:
-    return "; ".join(
-        f"{field}: {', '.join(errors)}" for field, errors in form.errors.items()
+def _bind_form(
+    form_class: type[BaseTeamForm], session: Session, **values: object
+) -> BaseTeamForm:
+    """Bind a team-formation form to tool arguments as if they'd been POSTed."""
+    data = {
+        f"{form_class.prefix}-{name}": (
+            ",".join(map(str, value)) if isinstance(value, list) else value
+        )
+        for name, value in values.items()
+        if value is not None
+    }
+    return form_class(data, session=session)
+
+
+def _error_message(error: ValidationError) -> str:
+    """A form error's message, rephrased where the form's would name people."""
+    if error.code == "project_preference_mismatch":
+        return (
+            f"These users have not selected '{error.params['project']}' as a "
+            f"preference: {', '.join(map(str, error.params['user_ids']))}. Users "
+            "with no preferences can be assigned to any project."
+        )
+    return " ".join(error.messages)
+
+
+def _raise_form_errors(form: forms.Form) -> NoReturn:
+    raise ToolError(
+        "; ".join(
+            f"{field}: {_error_message(error)}"
+            for field, errors in form.errors.as_data().items()
+            for error in errors
+        )
     )
 
 
@@ -138,7 +149,6 @@ class ProjectSummary(msgspec.Struct):
 
 class ApplicantSummary(msgspec.Struct):
     user_id: int
-    name: str
     score: int | None
     selection_rank: int | None
     current_team_id: int | None
@@ -236,9 +246,11 @@ def list_applicants(
     if params.show_previously_waitlisted_only:
         filter_data["show_previously_waitlisted_only"] = True
 
-    applicants, _filterset = get_filtered_applicants(
+    applicants, filterset = get_filtered_applicants(
         session, filter_data, params.sort_by, params.sort_order
     )
+    if filterset.is_bound and not filterset.is_valid():
+        _raise_form_errors(filterset.form)
 
     page_size = max(1, min(params.page_size, 100))
     paginator = Paginator(applicants, page_size)
@@ -247,7 +259,6 @@ def list_applicants(
     summaries = [
         ApplicantSummary(
             user_id=applicant.user.id,
-            name=_display_name(applicant.user),
             score=applicant.score,
             selection_rank=applicant.selection_rank,
             current_team_id=(
@@ -288,14 +299,8 @@ def list_applicants(
     )
 
 
-class MemberSummary(msgspec.Struct):
-    user_id: int
-    name: str
-
-
 class DjangonautSummary(msgspec.Struct):
     user_id: int
-    name: str
     score: int | None
     selection_rank: int | None
     captain_overlap_hours: int | None
@@ -305,8 +310,8 @@ class TeamSummary(msgspec.Struct):
     id: int
     name: str
     project: str
-    navigators: list[MemberSummary]
-    captain: MemberSummary | None
+    navigator_ids: list[int]
+    captain_id: int | None
     djangonauts: list[DjangonautSummary]
     navigator_meeting_hours: int
     is_valid: bool
@@ -338,21 +343,11 @@ def list_teams(request: HttpRequest, params: SessionIdParams) -> ListTeamsResult
             id=stats.team.id,
             name=stats.team.name,
             project=stats.team.project.name,
-            navigators=[
-                MemberSummary(user_id=user.id, name=_display_name(user))
-                for user in stats.navigators
-            ],
-            captain=(
-                MemberSummary(
-                    user_id=stats.captain.id, name=_display_name(stats.captain)
-                )
-                if stats.captain
-                else None
-            ),
+            navigator_ids=[user.id for user in stats.navigators],
+            captain_id=stats.captain.id if stats.captain else None,
             djangonauts=[
                 DjangonautSummary(
                     user_id=detail.user.id,
-                    name=_display_name(detail.user),
                     score=detail.score,
                     selection_rank=detail.selection_rank,
                     captain_overlap_hours=detail.captain_hours,
@@ -368,21 +363,21 @@ def list_teams(request: HttpRequest, params: SessionIdParams) -> ListTeamsResult
 
     return ListTeamsResult(
         teams=teams,
-        min_navigator_meeting_hours=session.teams.model.MIN_NAVIGATOR_MEETING_HOURS,
-        min_captain_overlap_hours=session.teams.model.MIN_CAPTAIN_OVERLAP_HOURS,
+        min_navigator_meeting_hours=Team.MIN_NAVIGATOR_MEETING_HOURS,
+        min_captain_overlap_hours=Team.MIN_CAPTAIN_OVERLAP_HOURS,
     )
 
 
 class CheckOverlapParams(msgspec.Struct, forbid_unknown_fields=True):
     session_id: int
     team_id: int
-    user_ids: list[int]
+    user_ids: list[int] = []
     analysis_type: Literal["navigator", "captain"] = "navigator"
+    captain_id: int | None = None
 
 
 class CandidateOverlap(msgspec.Struct):
     user_id: int
-    name: str
     hour_blocks: int
     time_ranges: list[str]
     is_sufficient: bool
@@ -397,7 +392,6 @@ class OverlapResult(msgspec.Struct):
     is_sufficient: bool | None = None
     compare_availability_url: str | None = None
     captain_id: int | None = None
-    captain_name: str | None = None
     per_candidate: list[CandidateOverlap] | None = None
 
 
@@ -407,9 +401,13 @@ class OverlapResult(msgspec.Struct):
         "exactly like the overlap-analysis panel on the 'Form Teams' page. "
         "analysis_type='navigator' checks the team's navigators plus existing "
         "djangonauts against the given candidates together (needs the team's "
-        "minimum navigator-meeting hours); 'captain' checks the team's "
-        "captain against each candidate individually (needs the minimum "
-        "captain-overlap hours)."
+        "minimum navigator-meeting hours) and requires user_ids. 'captain' "
+        "checks a captain against each user in user_ids individually (needs "
+        "the minimum captain-overlap hours), or against each of the team's "
+        "current djangonauts when user_ids is empty. The captain is the "
+        "team's assigned captain unless captain_id names a prospective "
+        "captain to check instead, who need not be on the team yet; "
+        "captain_id is only valid with analysis_type='captain'."
     ),
     read_only=True,
     permission=FORM_TEAM_PERMISSION,
@@ -418,53 +416,52 @@ def check_availability_overlap(
     request: HttpRequest, params: CheckOverlapParams
 ) -> OverlapResult:
     session = _get_session(request, params.session_id)
-    prefix = OverlapAnalysisForm.prefix
-    form = OverlapAnalysisForm(
-        {
-            f"{prefix}-team": params.team_id,
-            f"{prefix}-analysis_type": f"overlap-{params.analysis_type}",
-            f"{prefix}-user_ids": ",".join(str(uid) for uid in params.user_ids),
-        },
-        session=session,
+    form = _bind_form(
+        OverlapAnalysisForm,
+        session,
+        team=params.team_id,
+        analysis_type=f"overlap-{params.analysis_type}",
+        user_ids=params.user_ids,
+        captain=params.captain_id,
     )
     if not form.is_valid():
-        raise ToolError(_form_errors(form))
+        _raise_form_errors(form)
 
     try:
-        context = form.get_overlap_context()
+        if params.analysis_type == "navigator":
+            navigator = form.calculate_navigator_overlap()
+        else:
+            captain = form.calculate_captain_overlap()
     except ValidationError as exc:
-        raise ToolError("; ".join(exc.messages))
+        raise ToolError(" ".join(exc.messages))
 
     if params.analysis_type == "navigator":
         return OverlapResult(
             team_id=params.team_id,
             analysis_type="navigator",
-            hour_blocks=context["hour_blocks"],
-            time_ranges=context["time_ranges"],
-            is_sufficient=context["is_sufficient"],
+            hour_blocks=navigator.hour_blocks,
+            time_ranges=navigator.time_ranges,
+            is_sufficient=navigator.is_sufficient,
             compare_availability_url=_absolute(
-                request, context["compare_availability_url"]
+                request, navigator.compare_availability_url
             ),
         )
 
-    captain = context["captain"]
     return OverlapResult(
         team_id=params.team_id,
         analysis_type="captain",
-        captain_id=captain.id,
-        captain_name=_display_name(captain),
+        captain_id=captain.captain.id,
         per_candidate=[
             CandidateOverlap(
-                user_id=result["user"].id,
-                name=_display_name(result["user"]),
-                hour_blocks=result["hour_blocks"],
-                time_ranges=result["time_ranges"],
-                is_sufficient=result["is_sufficient"],
+                user_id=pairing.user.id,
+                hour_blocks=pairing.hour_blocks,
+                time_ranges=pairing.time_ranges,
+                is_sufficient=pairing.is_sufficient,
                 compare_availability_url=_absolute(
-                    request, result["compare_availability_url"]
+                    request, pairing.compare_availability_url
                 ),
             )
-            for result in context["results"]
+            for pairing in captain.pairings
         ],
     )
 
@@ -484,9 +481,11 @@ class AssignTeamResult(msgspec.Struct):
 @server.tool(
     description=(
         "Assign applicants to a team for this session, exactly like the "
-        "bulk-assign action on the 'Form Teams' page. Fails if any applicant "
-        "has selected project preferences that do not include the team's "
-        "project. Clears any waitlist entry for the assigned applicants."
+        "bulk-assign action on the 'Form Teams' page. Every user_id must be "
+        "an applicant of the session without an organizer, navigator or "
+        "captain role in it. Fails if any applicant has selected project "
+        "preferences that do not include the team's project. Clears any "
+        "waitlist entry for the assigned applicants."
     ),
     destructive=True,
     permission=FORM_TEAM_PERMISSION,
@@ -495,24 +494,14 @@ def assign_users_to_team(
     request: HttpRequest, params: AssignTeamParams
 ) -> AssignTeamResult:
     session = _get_session(request, params.session_id)
-    prefix = BulkTeamAssignmentForm.prefix
-    form = BulkTeamAssignmentForm(
-        {
-            f"{prefix}-team": params.team_id,
-            f"{prefix}-user_ids": ",".join(str(uid) for uid in params.user_ids),
-        },
-        session=session,
+    form = _bind_form(
+        BulkTeamAssignmentForm,
+        session,
+        team=params.team_id,
+        user_ids=params.user_ids,
     )
     if not form.is_valid():
-        if "team" in form.errors:
-            team = session.teams.filter(pk=params.team_id).first()
-            if team is not None:
-                message = _project_preference_mismatch_message(
-                    session, team, params.user_ids
-                )
-                if message is not None:
-                    raise ToolError(message)
-        raise ToolError(_form_errors(form))
+        _raise_form_errors(form)
 
     assigned_count = form.save()
     team = form.cleaned_data["team"]
@@ -534,8 +523,10 @@ class WaitlistUsersResult(msgspec.Struct):
 @server.tool(
     description=(
         "Add applicants to the session waitlist, exactly like the waitlist "
-        "action on the 'Form Teams' page. Applicants who currently have a "
-        "team assignment are removed from their team first."
+        "action on the 'Form Teams' page. Every user_id must be an applicant "
+        "of the session without an organizer, navigator or captain role in "
+        "it. Applicants who currently have a team assignment are removed from "
+        "their team first."
     ),
     destructive=True,
     permission=FORM_TEAM_PERMISSION,
@@ -544,23 +535,14 @@ def waitlist_users(
     request: HttpRequest, params: WaitlistUsersParams
 ) -> WaitlistUsersResult:
     session = _get_session(request, params.session_id)
-    prefix = BulkWaitlistForm.prefix
-    form = BulkWaitlistForm(
-        {
-            f"{prefix}-user_ids": ",".join(str(uid) for uid in params.user_ids),
-        },
-        session=session,
-    )
+    form = _bind_form(BulkWaitlistForm, session, user_ids=params.user_ids)
     if not form.is_valid():
-        raise ToolError(_form_errors(form))
+        _raise_form_errors(form)
 
-    removed_from_team_count = SessionMembership.objects.filter(
-        session=session, user_id__in=form.cleaned_data["user_ids"]
-    ).count()
-    waitlisted_count = form.save()
+    outcome = form.save()
     return WaitlistUsersResult(
-        waitlisted_count=waitlisted_count,
-        removed_from_team_count=removed_from_team_count,
+        waitlisted_count=outcome.waitlisted_count,
+        removed_from_team_count=outcome.removed_from_team_count,
     )
 
 

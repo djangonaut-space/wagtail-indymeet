@@ -324,6 +324,24 @@ class TeamFormationViewTestCase(TestCase):
         self.assertContains(response, "overlap-result overlap-insufficient")
         self.assertContains(response, "This field is required")
 
+    def test_calculate_overlap_ajax_captain_without_captain_shows_error(self):
+        """A team without a captain shows an error rather than crashing."""
+        team = TeamFactory(session=self.session, name="Test Team")
+        applicant = UserFactory()
+
+        url = reverse("admin:session_calculate_overlap", args=[self.session.id])
+        response = self.client.post(
+            url,
+            {
+                "overlap-user_ids": str(applicant.id),
+                "overlap-team": team.id,
+                "overlap-analysis_type": "overlap-captain",
+            },
+        )
+
+        self.assertContains(response, "overlap-result overlap-insufficient")
+        self.assertContains(response, "has no captain assigned")
+
     def test_calculate_overlap_ajax_navigator(self):
         """Test AJAX navigator overlap calculation with htmx."""
         # Create team with navigators
@@ -839,9 +857,7 @@ class TeamFormationViewTestCase(TestCase):
         form = OverlapAnalysisForm(data=form_data, session=self.session)
         self.assertTrue(form.is_valid())
 
-        context = form.calculate_navigator_overlap_context()
-        self.assertIn("compare_availability_url", context)
-        url = context["compare_availability_url"]
+        url = form.calculate_navigator_overlap().compare_availability_url
         self.assertIn(reverse("compare_availability"), url)
         self.assertIn(str(navigator.id), url)
         self.assertIn(str(applicant.id), url)
@@ -881,7 +897,7 @@ class TeamFormationViewTestCase(TestCase):
             session=self.session,
         )
         self.assertTrue(form.is_valid())
-        url = form.calculate_navigator_overlap_context()["compare_availability_url"]
+        url = form.calculate_navigator_overlap().compare_availability_url
 
         response = self.client.get(url)
 
@@ -902,8 +918,7 @@ class TeamFormationViewTestCase(TestCase):
             session=self.session,
         )
         self.assertTrue(form.is_valid())
-        context = form.calculate_captain_overlap_context()
-        url = context["results"][0]["compare_availability_url"]
+        url = form.calculate_captain_overlap().pairings[0].compare_availability_url
 
         response = self.client.get(url)
 

@@ -672,7 +672,9 @@ def apply_allocation(allocation: AllocationState, session: Session) -> dict[str,
     """
     Apply an allocation state to the database.
 
-    Creates SessionMembership records for allocated Djangonauts.
+    Creates SessionMembership records for allocated Djangonauts. Candidates
+    who already hold a membership in the session (e.g. as a navigator) are
+    skipped, so the "created" count reflects only new records.
 
     Args:
         allocation: The allocation state to apply
@@ -681,6 +683,15 @@ def apply_allocation(allocation: AllocationState, session: Session) -> dict[str,
     Returns:
         Dictionary with statistics about the allocation
     """
+    existing_user_ids = set(
+        SessionMembership.objects.for_session(session)
+        .filter(
+            user_id__in=[
+                candidate.user.id for candidate, _ in allocation.allocated_candidates
+            ]
+        )
+        .values_list("user_id", flat=True)
+    )
     members = [
         SessionMembership(
             user=candidate.user,
@@ -689,6 +700,7 @@ def apply_allocation(allocation: AllocationState, session: Session) -> dict[str,
             role=constants.DJANGONAUT,
         )
         for candidate, team_slot in allocation.allocated_candidates
+        if candidate.user.id not in existing_user_ids
     ]
     SessionMembership.objects.bulk_create(
         members,

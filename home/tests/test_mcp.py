@@ -5,15 +5,25 @@ undecorated function), passing a plain ``HttpRequest`` built with
 ``RequestFactory`` and ``request.user`` set, the same way django-mcpz calls
 them once its bearer-token ``auth`` callable has authenticated the caller.
 This exercises the tool logic and its use of the admin forms without going
-through the MCP JSON-RPC transport.
+through the MCP JSON-RPC transport; ``TeamFormationMCPEndToEndTests`` covers
+the transport, authentication and result encoding.
 """
+
+import json
 
 import msgspec
 from django.http import Http404
 from django.test import RequestFactory, TestCase
-from django_mcpz.server import ToolError
+from django.urls import reverse
+from django_mcpz.bearer_tokens.models import Token
+from django_mcpz.server import (
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    PROTOCOL_VERSION,
+    ToolError,
+)
 
-from accounts.factories import UserFactory
+from accounts.factories import UserAvailabilityFactory, UserFactory
 from home import constants
 from home.factories import (
     OrganizerFactory,
@@ -33,13 +43,13 @@ from home.mcp import (
     ListApplicantsParams,
     SessionIdParams,
     WaitlistUsersParams,
-    _display_name,
     assign_users_to_team,
     auto_allocate_teams,
     check_availability_overlap,
     list_applicants,
     list_sessions,
     list_teams,
+    server,
     waitlist_users,
 )
 from home.models import SessionMembership, Waitlist
@@ -49,20 +59,43 @@ def _as_dict(struct: msgspec.Struct) -> dict:
     return msgspec.to_builtins(struct)
 
 
-class DisplayNameTests(TestCase):
-    """`_display_name` must never fall back to a user's email address."""
+class ToolPermissionTests(TestCase):
+    """Every tool is gated on ``home.form_team``, like the 'Form Teams' page."""
 
-    def test_first_and_last_name_become_first_and_initial(self):
-        user = UserFactory(first_name="Ada", last_name="Lovelace")
-        self.assertEqual(_display_name(user), "Ada L.")
+    def test_tools_require_form_team_permission(self):
+        request = RequestFactory().post("/mcp/team-formation/")
+        request.user = OrganizerFactory(with_permissions=False).user
 
-    def test_missing_last_name_falls_back_to_first_name(self):
-        user = UserFactory(first_name="Ada", last_name="")
-        self.assertEqual(_display_name(user), "Ada")
+        for tool in server._tools.values():
+            with self.subTest(tool=tool.name):
+                self.assertFalse(tool.permitted(request))
 
-    def test_missing_first_and_last_name_falls_back_to_username(self):
-        user = UserFactory(first_name="", last_name="", username="ada123")
-        self.assertEqual(_display_name(user), "ada123")
+    def test_tools_are_permitted_with_form_team_permission(self):
+        request = RequestFactory().post("/mcp/team-formation/")
+        request.user = OrganizerFactory().user
+
+        for tool in server._tools.values():
+            with self.subTest(tool=tool.name):
+                self.assertTrue(tool.permitted(request))
+
+
+class ParamsUnknownFieldsTests(TestCase):
+    """Unknown arguments are rejected rather than silently ignored."""
+
+    def test_unknown_fields_are_rejected(self):
+        cases = [
+            (SessionIdParams, {"session_id": 1}),
+            (ListApplicantsParams, {"session_id": 1}),
+            (CheckOverlapParams, {"session_id": 1, "team_id": 1, "user_ids": [1]}),
+            (AssignTeamParams, {"session_id": 1, "team_id": 1, "user_ids": [1]}),
+            (WaitlistUsersParams, {"session_id": 1, "user_ids": [1]}),
+            (AutoAllocateParams, {"session_id": 1}),
+        ]
+        for params_type, valid in cases:
+            with self.subTest(params=params_type.__name__):
+                msgspec.convert(valid, params_type)
+                with self.assertRaises(msgspec.ValidationError):
+                    msgspec.convert({**valid, "score_minimum": 5}, params_type)
 
 
 class TeamFormationMCPTestCase(TestCase):
@@ -108,11 +141,12 @@ class ListApplicantsTests(TeamFormationMCPTestCase):
         self.assertEqual(len(result.applicants), 1)
         applicant_data = result.applicants[0]
         self.assertIn(f"/{response.id}/", applicant_data.application_admin_url)
-        self.assertEqual(applicant_data.name, "Jane D.")
-        self.assertFalse(hasattr(applicant_data, "email"))
+        self.assertEqual(applicant_data.user_id, applicant.id)
         serialized = repr(_as_dict(result))
         self.assertNotIn("a very secret answer", serialized)
         self.assertNotIn(applicant.email, serialized)
+        self.assertNotIn(applicant.first_name, serialized)
+        self.assertNotIn(applicant.last_name, serialized)
 
     def test_unknown_team_filter_raises_tool_error(self):
         with self.assertRaises(ToolError):
@@ -120,6 +154,19 @@ class ListApplicantsTests(TeamFormationMCPTestCase):
                 self.request,
                 ListApplicantsParams(session_id=self.session.id, team_id=999999),
             )
+
+    def test_unknown_project_preference_filter_raises_tool_error(self):
+        with self.assertRaises(ToolError) as cm:
+            list_applicants(
+                self.request,
+                ListApplicantsParams(
+                    session_id=self.session.id, project_preference_id=999999
+                ),
+            )
+        self.assertEqual(
+            str(cm.exception),
+            f"No project with id 999999 available for session {self.session.id}.",
+        )
 
     def test_scoped_to_sessions_the_caller_organizes(self):
         other_session = SessionFactory()
@@ -148,7 +195,8 @@ class ListTeamsTests(TeamFormationMCPTestCase):
         self.assertEqual(len(result.teams), 1)
         team_summary = result.teams[0]
         self.assertEqual(team_summary.id, self.team.id)
-        self.assertEqual([n.user_id for n in team_summary.navigators], [navigator.id])
+        self.assertEqual(team_summary.navigator_ids, [navigator.id])
+        self.assertNotIn(navigator.first_name, repr(_as_dict(result)))
         self.assertEqual(result.min_navigator_meeting_hours, 5)
         self.assertEqual(result.min_captain_overlap_hours, 3)
 
@@ -177,6 +225,113 @@ class CheckAvailabilityOverlapTests(TeamFormationMCPTestCase):
         self.assertEqual(result.hour_blocks, 0)
         self.assertFalse(result.is_sufficient)
         self.assertIsNotNone(result.compare_availability_url)
+
+    def _djangonaut_with_slots(self, slots: list[float]):
+        djangonaut = SessionMembershipFactory(
+            session=self.session, team=self.team, role=constants.DJANGONAUT
+        ).user
+        UserAvailabilityFactory(user=djangonaut, slots=slots)
+        return djangonaut
+
+    def test_prospective_captain_checked_against_team_djangonauts(self):
+        assigned_captain = SessionMembershipFactory(
+            session=self.session, team=self.team, role=constants.CAPTAIN
+        ).user
+        UserAvailabilityFactory(user=assigned_captain, slots=[])
+        prospective_captain = SessionMembershipFactory(
+            session=self.session, team=None, role=constants.CAPTAIN
+        ).user
+        UserAvailabilityFactory(
+            user=prospective_captain, slots=[24.0, 24.5, 25.0, 25.5, 26.0, 26.5]
+        )
+        three_hours = self._djangonaut_with_slots([24.0, 24.5, 25.0, 25.5, 26.0, 26.5])
+        two_hours = self._djangonaut_with_slots([24.0, 24.5, 25.0, 25.5])
+
+        result = check_availability_overlap(
+            self.request,
+            CheckOverlapParams(
+                session_id=self.session.id,
+                team_id=self.team.id,
+                analysis_type="captain",
+                captain_id=prospective_captain.id,
+            ),
+        )
+
+        self.assertEqual(result.captain_id, prospective_captain.id)
+        by_user = {c.user_id: c for c in result.per_candidate}
+        self.assertEqual(set(by_user), {three_hours.id, two_hours.id})
+        self.assertEqual(by_user[three_hours.id].hour_blocks, 3)
+        self.assertTrue(by_user[three_hours.id].is_sufficient)
+        # Below Team.MIN_CAPTAIN_OVERLAP_HOURS (3), not the old hard-coded 2.
+        self.assertEqual(by_user[two_hours.id].hour_blocks, 2)
+        self.assertFalse(by_user[two_hours.id].is_sufficient)
+
+    def test_prospective_captain_checked_against_given_users(self):
+        prospective_captain = UserFactory()
+        UserAvailabilityFactory(user=prospective_captain, slots=[24.0, 24.5])
+        self._djangonaut_with_slots([24.0, 24.5])
+        candidate = UserFactory()
+        UserAvailabilityFactory(user=candidate, slots=[24.0, 24.5])
+
+        result = check_availability_overlap(
+            self.request,
+            CheckOverlapParams(
+                session_id=self.session.id,
+                team_id=self.team.id,
+                user_ids=[candidate.id],
+                analysis_type="captain",
+                captain_id=prospective_captain.id,
+            ),
+        )
+
+        self.assertEqual([c.user_id for c in result.per_candidate], [candidate.id])
+        self.assertEqual(result.per_candidate[0].hour_blocks, 1)
+
+    def test_captain_analysis_without_users_or_djangonauts_raises_tool_error(self):
+        prospective_captain = UserFactory()
+
+        with self.assertRaises(ToolError) as cm:
+            check_availability_overlap(
+                self.request,
+                CheckOverlapParams(
+                    session_id=self.session.id,
+                    team_id=self.team.id,
+                    analysis_type="captain",
+                    captain_id=prospective_captain.id,
+                ),
+            )
+        self.assertIn("no Djangonauts", str(cm.exception))
+
+    def test_captain_id_with_navigator_analysis_raises_tool_error(self):
+        candidate = UserFactory()
+
+        with self.assertRaises(ToolError) as cm:
+            check_availability_overlap(
+                self.request,
+                CheckOverlapParams(
+                    session_id=self.session.id,
+                    team_id=self.team.id,
+                    user_ids=[candidate.id],
+                    analysis_type="navigator",
+                    captain_id=candidate.id,
+                ),
+            )
+        self.assertIn(
+            "captain: A captain can only be given for captain analysis.",
+            str(cm.exception),
+        )
+
+    def test_navigator_analysis_requires_user_ids(self):
+        with self.assertRaises(ToolError) as cm:
+            check_availability_overlap(
+                self.request,
+                CheckOverlapParams(
+                    session_id=self.session.id,
+                    team_id=self.team.id,
+                    analysis_type="navigator",
+                ),
+            )
+        self.assertEqual(str(cm.exception), "user_ids: This field is required.")
 
     def test_captain_overlap_without_captain_raises_tool_error(self):
         candidate = UserFactory()
@@ -233,8 +388,50 @@ class AssignUsersToTeamTests(TeamFormationMCPTestCase):
                     user_ids=[applicant.id],
                 ),
             )
-        self.assertNotIn(applicant.email, str(cm.exception))
-        self.assertIn("Jane D.", str(cm.exception))
+        message = str(cm.exception)
+        self.assertIn(f"preference: {applicant.id}.", message)
+        self.assertNotIn(applicant.email, message)
+        self.assertNotIn(applicant.first_name, message)
+        self.assertNotIn(applicant.last_name, message)
+
+    def test_non_applicant_raises_tool_error(self):
+        non_applicant = UserFactory()
+
+        with self.assertRaises(ToolError) as cm:
+            assign_users_to_team(
+                self.request,
+                AssignTeamParams(
+                    session_id=self.session.id,
+                    team_id=self.team.id,
+                    user_ids=[non_applicant.id],
+                ),
+            )
+        self.assertIn("did not apply", str(cm.exception))
+        self.assertFalse(SessionMembership.objects.filter(user=non_applicant).exists())
+
+    def test_navigator_applicant_raises_tool_error_and_keeps_role(self):
+        navigator = UserFactory()
+        UserSurveyResponseFactory(user=navigator, survey=self.survey)
+        other_team = TeamFactory(session=self.session, project=self.project)
+        SessionMembershipFactory(
+            user=navigator,
+            session=self.session,
+            team=other_team,
+            role=constants.NAVIGATOR,
+        )
+
+        with self.assertRaises(ToolError) as cm:
+            assign_users_to_team(
+                self.request,
+                AssignTeamParams(
+                    session_id=self.session.id,
+                    team_id=self.team.id,
+                    user_ids=[navigator.id],
+                ),
+            )
+        self.assertIn("non-Djangonaut role", str(cm.exception))
+        membership = SessionMembership.objects.get(user=navigator)
+        self.assertEqual(membership.team, other_team)
 
 
 class WaitlistUsersTests(TeamFormationMCPTestCase):
@@ -264,6 +461,35 @@ class WaitlistUsersTests(TeamFormationMCPTestCase):
             Waitlist.objects.filter(user=applicant, session=self.session).exists()
         )
 
+    def test_removed_from_team_count_ignores_memberships_without_a_team(self):
+        applicant = UserFactory()
+        UserSurveyResponseFactory(user=applicant, survey=self.survey)
+        SessionMembershipFactory(
+            user=applicant,
+            session=self.session,
+            team=None,
+            role=constants.DJANGONAUT,
+        )
+
+        result = waitlist_users(
+            self.request,
+            WaitlistUsersParams(session_id=self.session.id, user_ids=[applicant.id]),
+        )
+
+        self.assertEqual(result.removed_from_team_count, 0)
+
+    def test_organizer_raises_tool_error_and_keeps_membership(self):
+        with self.assertRaises(ToolError):
+            waitlist_users(
+                self.request,
+                WaitlistUsersParams(
+                    session_id=self.session.id, user_ids=[self.organizer.id]
+                ),
+            )
+        self.assertTrue(
+            SessionMembership.objects.filter(id=self.organizer_membership.id).exists()
+        )
+
 
 class AutoAllocateTeamsTests(TeamFormationMCPTestCase):
     def test_preview_does_not_persist_without_apply(self):
@@ -286,3 +512,89 @@ class AutoAllocateTeamsTests(TeamFormationMCPTestCase):
 
         self.assertTrue(result.applied)
         self.assertEqual(result.allocated_count, 0)
+
+
+class TeamFormationMCPEndToEndTests(TestCase):
+    """Calls the server over HTTP the way an MCP client does."""
+
+    def setUp(self):
+        organizer_membership = OrganizerFactory()
+        self.organizer = organizer_membership.user
+        self.session = organizer_membership.session
+        self.url = reverse("team_formation_mcp")
+
+    def _call_tool(self, name: str, arguments: dict, authorization: str | None = None):
+        headers = {
+            "MCP-Protocol-Version": PROTOCOL_VERSION,
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": name,
+        }
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments,
+                "_meta": {
+                    META_PROTOCOL_VERSION: PROTOCOL_VERSION,
+                    META_CLIENT_CAPABILITIES: {},
+                },
+            },
+        }
+        return self.client.post(
+            self.url,
+            data=json.dumps(body),
+            content_type="application/json",
+            headers=headers,
+        )
+
+    def test_bearer_token_call_returns_structured_result(self):
+        _token, value = Token.create(name="Claude Code", user=self.organizer)
+
+        response = self._call_tool("list_sessions", {}, f"Bearer {value}")
+
+        self.assertEqual(response.status_code, 200)
+        result = response.json()["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(
+            [s["id"] for s in result["structuredContent"]["sessions"]],
+            [self.session.id],
+        )
+
+    def test_tool_error_is_reported_in_band(self):
+        _token, value = Token.create(name="Claude Code", user=self.organizer)
+
+        response = self._call_tool(
+            "waitlist_users",
+            {"session_id": self.session.id, "user_ids": [self.organizer.id]},
+            f"Bearer {value}",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        result = response.json()["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("did not apply", result["content"][0]["text"])
+
+    def test_missing_credentials_get_oauth_challenge(self):
+        response = self._call_tool("list_sessions", {})
+
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("resource_metadata=", response.headers["WWW-Authenticate"])
+
+    def test_invalid_bearer_token_is_rejected(self):
+        response = self._call_tool("list_sessions", {}, "Bearer mcp_not-a-token")
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_caller_without_permission_cannot_call_tools(self):
+        user = OrganizerFactory(with_permissions=False).user
+        _token, value = Token.create(name="Claude Code", user=user)
+
+        response = self._call_tool("list_sessions", {}, f"Bearer {value}")
+
+        self.assertEqual(
+            response.json()["error"]["message"], "Unknown tool: 'list_sessions'"
+        )

@@ -46,6 +46,12 @@ from home.availability import (
     calculate_team_overlap,
     format_slots_as_ranges,
 )
+from home.dataclasses import (
+    CaptainOverlap,
+    CaptainPairing,
+    NavigatorOverlap,
+    WaitlistOutcome,
+)
 from home.validators import RatingValidator
 from home.widgets import CheckboxSelectMultipleSurvey
 from home.widgets import DateSurvey
@@ -973,6 +979,12 @@ class BaseTeamForm(forms.Form):
     Base class for forms that require a session context
     and accept a comma-delimited list of user IDs.
 
+    These forms are the single home of the team-formation rules: the "Form
+    Teams" admin views bind them to request data and the MCP tools in
+    ``home.mcp`` bind them to their typed parameters. Validation errors carry
+    a ``code`` and ``params`` so callers that mustn't show names or emails
+    (the MCP) can phrase their own message.
+
     Provides:
     - user_ids field (hidden input)
     - clean_user_ids method with validation
@@ -985,6 +997,12 @@ class BaseTeamForm(forms.Form):
         help_text=_("Comma-separated list of user IDs"),
     )
 
+    # Bulk actions delete or reassign the selected users' session
+    # memberships, so they only accept applicants without a non-Djangonaut
+    # role; otherwise an organizer, navigator or captain ID slipping through
+    # would silently strip that person's role.
+    applicants_only = False
+
     def __init__(self, *args, session, **kwargs):
         """Initialize form with session context."""
         super().__init__(*args, **kwargs)
@@ -994,24 +1012,57 @@ class BaseTeamForm(forms.Form):
         """Parse and validate comma-delimited user IDs."""
         user_ids_str = self.cleaned_data.get("user_ids", "")
         if not user_ids_str:
-            raise forms.ValidationError(_("No users selected"))
+            raise forms.ValidationError(_("No users selected"), code="no_users")
 
         try:
             user_ids = [
                 int(uid.strip()) for uid in user_ids_str.split(",") if uid.strip()
             ]
         except ValueError:
-            raise forms.ValidationError(_("Invalid user ID format"))
+            raise forms.ValidationError(_("Invalid user ID format"), code="invalid")
 
         if not user_ids:
-            raise forms.ValidationError(_("No users selected"))
+            raise forms.ValidationError(_("No users selected"), code="no_users")
 
         # Verify users exist
         existing_count = CustomUser.objects.filter(id__in=user_ids).count()
         if existing_count != len(user_ids):
-            raise forms.ValidationError(_("Some selected users do not exist"))
+            raise forms.ValidationError(
+                _("Some selected users do not exist"), code="missing_users"
+            )
+
+        if self.applicants_only:
+            self._validate_session_applicants(user_ids)
 
         return user_ids
+
+    def _validate_session_applicants(self, user_ids: list[int]) -> None:
+        """Require every user to be a Djangonaut applicant of this session."""
+        applicant_ids = set(
+            UserSurveyResponse.objects.filter(
+                survey_id=self.session.application_survey_id, user_id__in=user_ids
+            ).values_list("user_id", flat=True)
+        )
+        non_applicant_ids = sorted(set(user_ids) - applicant_ids)
+        if non_applicant_ids:
+            raise forms.ValidationError(
+                _("These users did not apply to this session: %(ids)s"),
+                code="not_applicants",
+                params={"ids": ", ".join(map(str, non_applicant_ids))},
+            )
+
+        staff_ids = sorted(
+            SessionMembership.objects.for_session(self.session)
+            .filter(user_id__in=user_ids)
+            .exclude(role=constants.DJANGONAUT)
+            .values_list("user_id", flat=True)
+        )
+        if staff_ids:
+            raise forms.ValidationError(
+                _("These users hold a non-Djangonaut role in this session: %(ids)s"),
+                code="non_djangonaut_role",
+                params={"ids": ", ".join(map(str, staff_ids))},
+            )
 
     def get_selected_users(self) -> list[CustomUser]:
         """
@@ -1027,7 +1078,14 @@ class BaseTeamForm(forms.Form):
 
 
 class OverlapAnalysisForm(BaseTeamForm):
-    """Form for analyzing availability overlap between selected users and team members."""
+    """Form for analyzing availability overlap between selected users and team members.
+
+    Navigator analysis checks when the team's navigators and Djangonauts plus
+    the selected users can all meet. Captain analysis checks a captain's
+    one-on-one overlap with each selected user, or with each of the team's
+    Djangonauts when no users are selected. The captain is the team's
+    assigned captain unless ``captain`` names a prospective one.
+    """
 
     prefix = "overlap"
 
@@ -1050,21 +1108,58 @@ class OverlapAnalysisForm(BaseTeamForm):
         widget=forms.RadioSelect(attrs={"class": "form-radio"}),
     )
 
+    captain = forms.ModelChoiceField(
+        queryset=CustomUser.objects.all(),
+        required=False,
+        widget=forms.HiddenInput(),
+        help_text=_(
+            "Prospective captain to check in place of the team's assigned "
+            "captain (captain analysis only)"
+        ),
+    )
+
     def __init__(self, *args, **kwargs):
-        """Initialize form with session context for team queryset."""
+        """Initialize form with session context for team queryset.
+
+        ``user_ids`` is optional so that captain analysis can fall back to the
+        team's current Djangonauts; ``clean`` still requires it for navigator
+        analysis.
+        """
         super().__init__(*args, **kwargs)
         self.fields["team"].queryset = self.session.teams.order_by("name")
+        self.fields["user_ids"].required = False
+
+    def clean_user_ids(self) -> list[int]:
+        """Allow no users here; ``clean`` decides whether that's acceptable."""
+        if not self.cleaned_data.get("user_ids", "").strip():
+            return []
+        return super().clean_user_ids()
+
+    def clean(self) -> dict:
+        """Require users for navigator analysis and restrict ``captain``."""
+        cleaned_data = super().clean()
+        if cleaned_data.get("analysis_type") != "overlap-navigator":
+            return cleaned_data
+        if cleaned_data.get("user_ids") == []:
+            self.add_error(
+                "user_ids",
+                forms.ValidationError(
+                    self.fields["user_ids"].error_messages["required"],
+                    code="required",
+                ),
+            )
+        if cleaned_data.get("captain"):
+            self.add_error(
+                "captain",
+                forms.ValidationError(
+                    _("A captain can only be given for captain analysis."),
+                    code="captain_not_allowed",
+                ),
+            )
+        return cleaned_data
 
     def get_existing_members(self) -> list[CustomUser]:
-        """
-        Get navigators and djangonauts from the selected team in a single query.
-
-        Returns:
-            Tuple of (navigators, existing_djangonauts) with availability prefetched
-
-        Raises:
-            forms.ValidationError: If team has no navigators
-        """
+        """Get the team's navigators and Djangonauts, excluding selected users."""
         team = self.cleaned_data["team"]
         selected_users = self.cleaned_data["user_ids"]
 
@@ -1079,124 +1174,125 @@ class OverlapAnalysisForm(BaseTeamForm):
 
     def get_team_captain(self) -> CustomUser:
         """
-        Get captain from the selected team.
+        Get the prospective captain if one was given, else the team's captain.
 
         Returns:
             Captain user with availability prefetched
 
         Raises:
-            forms.ValidationError: If team has no captain
+            forms.ValidationError: If no captain was given and the team has none
         """
         team = self.cleaned_data["team"]
+        if prospective_captain := self.cleaned_data.get("captain"):
+            return CustomUser.objects.prefetch_related("availability").get(
+                pk=prospective_captain.pk
+            )
+
         captain_memberships = (
             SessionMembership.objects.for_team(team)
             .captains()
             .select_related("user")
             .prefetch_related("user__availability")
         )
-
         captains = [m.user for m in captain_memberships]
-
         if not captains:
-            raise forms.ValidationError(f"Team '{team.name}' has no captain assigned")
-
+            raise forms.ValidationError(
+                _("Team '%(team)s' has no captain assigned"),
+                code="no_captain",
+                params={"team": team.name},
+            )
         return captains[0]  # Use first captain if multiple
 
-    def calculate_navigator_overlap_context(self) -> dict:
+    def get_captain_overlap_users(self, captain: CustomUser) -> list[CustomUser]:
         """
-        Calculate navigator overlap (navigators + selected users).
+        Get the users to compare a captain against, one at a time.
 
-        Returns:
-            Context dictionary with overlap analysis results
-        """
-        team = self.cleaned_data["team"]
-        existing_members = self.get_existing_members()
-        selected_users = self.get_selected_users()
-
-        # Calculate overlap (navigators + existing djangonauts + selected users)
-        all_users = existing_members + selected_users
-        slots, hours = calculate_overlap(all_users)
-        time_ranges = format_slots_as_ranges(slots)
-
-        # Generate comparison URL
-        user_ids = [str(u.id) for u in all_users]
-        compare_url = (
-            reverse("compare_availability")
-            + f"?users={','.join(user_ids)}&session={self.session.id}"
-        )
-
-        return {
-            "team": team,
-            "analysis_type": "overlap-navigator",
-            "existing_members": existing_members,
-            "selected_users": selected_users,
-            "hour_blocks": hours,
-            "time_ranges": time_ranges,
-            "is_sufficient": hours >= 5,
-            "compare_availability_url": compare_url,
-        }
-
-    def calculate_captain_overlap_context(self) -> dict:
-        """
-        Calculate captain overlaps (with each selected user).
-
-        Returns:
-            Context dictionary with overlap analysis results
-        """
-        team = self.cleaned_data["team"]
-        captain = self.get_team_captain()
-        selected_users = self.get_selected_users()
-
-        # Calculate captain overlaps (with each selected user)
-        results = []
-        for user in selected_users:
-            slots, hours = calculate_overlap([captain, user])
-            time_ranges = format_slots_as_ranges(slots)
-            user_ids = [str(captain.id), str(user.id)]
-            compare_url = (
-                reverse("compare_availability")
-                + f"?users={','.join(user_ids)}&session={self.session.id}"
-            )
-
-            results.append(
-                {
-                    "user": user,
-                    "hour_blocks": hours,
-                    "time_ranges": time_ranges,
-                    "is_sufficient": hours >= 2,
-                    "compare_availability_url": compare_url,
-                }
-            )
-
-        return {
-            "team": team,
-            "analysis_type": "overlap-captain",
-            "captain": captain,
-            "results": results,
-        }
-
-    def get_overlap_context(self) -> dict:
-        """
-        Get overlap analysis context based on analysis type.
-
-        Returns:
-            Context dictionary for template rendering
+        The selected users if any were given, otherwise the team's current
+        Djangonauts. The captain is never compared with themselves.
 
         Raises:
-            forms.ValidationError: If team members are missing
+            forms.ValidationError: If no users were given and the team has no
+                Djangonauts
         """
-        analysis_type = self.cleaned_data["analysis_type"]
+        if self.cleaned_data["user_ids"]:
+            users = self.get_selected_users()
+        else:
+            team = self.cleaned_data["team"]
+            users = [
+                membership.user
+                for membership in SessionMembership.objects.for_team(team)
+                .djangonauts()
+                .select_related("user")
+                .prefetch_related("user__availability")
+            ]
+            if not users:
+                raise forms.ValidationError(
+                    _(
+                        "Team '%(team)s' has no Djangonauts to compare the captain against"
+                    ),
+                    code="no_djangonauts",
+                    params={"team": team.name},
+                )
+        return [user for user in users if user.pk != captain.pk]
 
-        if analysis_type == "overlap-navigator":
-            return self.calculate_navigator_overlap_context()
-        else:  # captain
-            return self.calculate_captain_overlap_context()
+    def calculate_navigator_overlap(self) -> NavigatorOverlap:
+        """Calculate when the team's navigators, Djangonauts and selected users meet.
+
+        Sufficient with at least ``Team.MIN_NAVIGATOR_MEETING_HOURS``.
+        """
+        existing_members = self.get_existing_members()
+        selected_users = self.get_selected_users()
+        all_users = existing_members + selected_users
+        slots, hours = calculate_overlap(all_users)
+        return NavigatorOverlap(
+            team=self.cleaned_data["team"],
+            existing_members=existing_members,
+            selected_users=selected_users,
+            hour_blocks=hours,
+            time_ranges=format_slots_as_ranges(slots),
+            is_sufficient=hours >= Team.MIN_NAVIGATOR_MEETING_HOURS,
+            compare_availability_url=self._compare_url(all_users),
+        )
+
+    def calculate_captain_overlap(self) -> CaptainOverlap:
+        """Calculate the captain's one-on-one overlap with each user.
+
+        A pairing is sufficient with at least ``Team.MIN_CAPTAIN_OVERLAP_HOURS``.
+
+        Raises:
+            forms.ValidationError: If the team has no captain to check, or no
+                users were selected and the team has no Djangonauts
+        """
+        captain = self.get_team_captain()
+        pairings = []
+        for user in self.get_captain_overlap_users(captain):
+            slots, hours = calculate_overlap([captain, user])
+            pairings.append(
+                CaptainPairing(
+                    user=user,
+                    hour_blocks=hours,
+                    time_ranges=format_slots_as_ranges(slots),
+                    is_sufficient=hours >= Team.MIN_CAPTAIN_OVERLAP_HOURS,
+                    compare_availability_url=self._compare_url([captain, user]),
+                )
+            )
+        return CaptainOverlap(
+            team=self.cleaned_data["team"], captain=captain, pairings=pairings
+        )
+
+    def _compare_url(self, users: list[CustomUser]) -> str:
+        user_ids = ",".join(str(user.id) for user in users)
+        return (
+            reverse("compare_availability")
+            + f"?users={user_ids}&session={self.session.id}"
+        )
 
 
 class BulkTeamAssignmentForm(BaseTeamForm):
     """Form for bulk assignment of users to a team."""
 
     prefix = "bulk_assign"
+    applicants_only = True
 
     team = forms.ModelChoiceField(
         label=_("Team"),
@@ -1213,7 +1309,11 @@ class BulkTeamAssignmentForm(BaseTeamForm):
         self.fields["team"].queryset = self.session.teams.order_by("name")
 
     def clean(self):
-        """Validate that users' project preferences match the team's project."""
+        """Validate that users' project preferences match the team's project.
+
+        The error's ``user_ids`` param lets callers that mustn't show names
+        (the MCP) phrase their own message.
+        """
         cleaned_data = super().clean()
 
         # Only validate if we have both user_ids and team
@@ -1224,24 +1324,30 @@ class BulkTeamAssignmentForm(BaseTeamForm):
         team = cleaned_data["team"]
 
         # Get users who have invalid/conflicting project preferences
-        users_with_invalid_pref = CustomUser.objects.filter(
-            id__in=user_ids
-        ).with_invalid_project_preference(
-            project=team.project,
-            session=self.session,
+        users_with_invalid_pref = list(
+            CustomUser.objects.filter(id__in=user_ids).with_invalid_project_preference(
+                project=team.project,
+                session=self.session,
+            )
         )
-
-        # Build error message if any users have mismatched preferences
-        user_list = ", ".join(
-            user.get_full_name() or user.email for user in users_with_invalid_pref
-        )
-        if user_list:
+        if users_with_invalid_pref:
             self.add_error(
                 "team",
-                _(
-                    f"The following users have not selected '{team.project.name}'"
-                    f"as a preference: {user_list}. Users with no preferences can "
-                    "be assigned to any project."
+                forms.ValidationError(
+                    _(
+                        "The following users have not selected '%(project)s' "
+                        "as a preference: %(users)s. Users with no preferences "
+                        "can be assigned to any project."
+                    ),
+                    code="project_preference_mismatch",
+                    params={
+                        "project": team.project.name,
+                        "users": ", ".join(
+                            user.get_full_name() or user.email
+                            for user in users_with_invalid_pref
+                        ),
+                        "user_ids": sorted(user.id for user in users_with_invalid_pref),
+                    },
                 ),
             )
 
@@ -1283,9 +1389,10 @@ class BulkWaitlistForm(BaseTeamForm):
     """Form for bulk adding users to the session waitlist."""
 
     prefix = "bulk_waitlist"
+    applicants_only = True
 
     @transaction.atomic
-    def save(self) -> int:
+    def save(self) -> WaitlistOutcome:
         """
         Add selected users to the waitlist.
 
@@ -1293,17 +1400,15 @@ class BulkWaitlistForm(BaseTeamForm):
         before adding them to the waitlist.
 
         Returns:
-            Number of users successfully added to waitlist
+            How many users were waitlisted, and how many of them were removed
+            from a team
         """
         user_ids = self.cleaned_data["user_ids"]
-        existing_member_ids = list(
-            SessionMembership.objects.for_session(self.session)
-            .filter(user_id__in=user_ids)
-            .values_list("id", flat=True)
+        memberships = SessionMembership.objects.for_session(self.session).filter(
+            user_id__in=user_ids
         )
-        # Delete SessionMembership records for users being waitlisted
-        if existing_member_ids:
-            SessionMembership.objects.filter(id__in=existing_member_ids).delete()
+        removed_from_team_count = memberships.filter(team__isnull=False).count()
+        memberships.delete()
 
         waitlist_entries = [
             Waitlist(user_id=user_id, session=self.session) for user_id in user_ids
@@ -1312,8 +1417,10 @@ class BulkWaitlistForm(BaseTeamForm):
         # Use bulk_create with ignore_conflicts to handle race conditions
         Waitlist.objects.bulk_create(waitlist_entries, ignore_conflicts=True)
 
-        # Return count of actually created entries
-        return len(waitlist_entries)
+        return WaitlistOutcome(
+            waitlisted_count=len(waitlist_entries),
+            removed_from_team_count=removed_from_team_count,
+        )
 
 
 class SendSessionResultsForm(forms.Form):
