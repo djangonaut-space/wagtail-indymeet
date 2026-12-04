@@ -18,14 +18,15 @@ def render_plain_text(template_name: str, context: dict) -> str:
 
 
 def allowed_recipients(recipients: list[str]) -> list[str]:
-    """Drop recipients that must not be emailed from this environment.
-
-    Everyone can be emailed in production, and when the console backend is in
-    use. Anywhere else only ``ALLOWED_EMAILS_FOR_TESTING`` may receive email,
-    so a staging site never emails real users.
-    """
+    """Drop recipients that must not be emailed from this environment."""
+    # Only allow emails when:
+    # - in production environments
+    # - in local development (DEBUG), where mail goes to Mailpit or the console
+    # - in other non-prod environments when the recipient is in allowed emails
+    # - when the backend is sent to the console.
     if (
         settings.ENVIRONMENT == "production"
+        or settings.DEBUG
         or settings.EMAIL_BACKEND == "django.core.mail.backends.console.EmailBackend"
     ):
         return list(recipients)
