@@ -1,23 +1,21 @@
 """
 Tests for two-factor authentication, which django-allauth provides.
 
-These cover how allauth is wired into this project (routing, templates, emails,
-the confirmed-email rule) and the routes that must not skip the code step.
+These cover how allauth is wired into this project (templates, emails, the
+confirmed-email rule) and the routes that must not skip the code step.
 """
 
-from allauth.account.models import EmailAddress
+import re
+
 from allauth.core.context import request_context
 from allauth.mfa.models import Authenticator
 from django.contrib.auth import SESSION_KEY
-from django.contrib.auth.tokens import default_token_generator
 from django.core import mail
 from django.core.cache import cache
 from django.test import override_settings
 from django.test import RequestFactory
 from django.test import TestCase
 from django.urls import reverse
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
 
 from accounts.tests.two_factor_helpers import create_user
 from accounts.tests.two_factor_helpers import current_code
@@ -25,11 +23,10 @@ from accounts.tests.two_factor_helpers import enable_two_factor
 from accounts.tests.two_factor_helpers import reauthenticate
 from accounts.tests.two_factor_helpers import recovery_codes
 from accounts.tests.two_factor_helpers import submit_password
-from accounts.tokens import account_activation_token
 from accounts.two_factor import has_two_factor
 
-ACTIVATE_URL = "/accounts/two-factor/totp/activate/"
-CODE_URL = "/accounts/two-factor/authenticate/"
+ACTIVATE_URL = "/accounts/2fa/totp/activate/"
+CODE_URL = "/accounts/2fa/authenticate/"
 
 
 class TwoFactorTestCase(TestCase):
@@ -56,18 +53,13 @@ class ActivationTests(TwoFactorTestCase):
             response = self.client.post(ACTIVATE_URL, {"code": current_code(secret)})
         return response
 
-    def test_urls(self):
-        self.assertEqual(reverse("mfa_index"), "/accounts/two-factor/")
-        self.assertEqual(reverse("mfa_activate_totp"), ACTIVATE_URL)
-        self.assertEqual(reverse("mfa_authenticate"), CODE_URL)
-
     def test_anonymous_user_is_sent_to_login(self):
         self.client.logout()
 
         response = self.client.get(reverse("mfa_index"))
 
         self.assertRedirects(
-            response, f"{reverse('login')}?next={reverse('mfa_index')}"
+            response, f"{reverse('account_login')}?next={reverse('mfa_index')}"
         )
 
     def test_overview_uses_the_site_layout(self):
@@ -130,14 +122,6 @@ class ActivationTests(TwoFactorTestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, [self.user.email])
 
-    def test_notification_goes_to_the_email_on_the_user_record(self):
-        """Even if allauth's copy of the address has fallen behind."""
-        EmailAddress.objects.filter(user=self.user).update(email="old@example.com")
-
-        self.activate()
-
-        self.assertEqual(mail.outbox[0].to, [self.user.email])
-
     def test_wrong_code_does_not_turn_two_factor_on(self):
         reauthenticate(self.client)
         self.client.get(ACTIVATE_URL)
@@ -148,8 +132,7 @@ class ActivationTests(TwoFactorTestCase):
         self.assertFalse(has_two_factor(self.user))
 
     def test_unconfirmed_email_cannot_turn_two_factor_on(self):
-        self.user.profile.email_confirmed = False
-        self.user.profile.save()
+        self.user.emailaddress_set.update(verified=False)
         reauthenticate(self.client)
 
         response = self.client.get(ACTIVATE_URL, follow=True)
@@ -247,7 +230,7 @@ class LoginWithTwoFactorTests(TwoFactorTestCase):
         code = current_code(self.secret)
         submit_password(self.client, self.user)
         self.client.post(CODE_URL, {"code": code})
-        self.client.post(reverse("logout"))
+        self.client.post(reverse("account_logout"))
 
         submit_password(self.client, self.user)
         response = self.client.post(CODE_URL, {"code": code})
@@ -264,7 +247,7 @@ class LoginWithTwoFactorTests(TwoFactorTestCase):
         self.assertRedirects(response, reverse("profile"))
         self.assertEqual(len(recovery_codes(self.user)), 9)
 
-        self.client.post(reverse("logout"))
+        self.client.post(reverse("account_logout"))
         submit_password(self.client, self.user)
         response = self.client.post(CODE_URL, {"code": code})
 
@@ -274,14 +257,14 @@ class LoginWithTwoFactorTests(TwoFactorTestCase):
     def test_code_page_needs_a_password_first(self):
         response = self.client.get(CODE_URL)
 
-        self.assertRedirects(response, reverse("login"))
+        self.assertRedirects(response, reverse("account_login"))
 
     def test_cancelling_discards_the_accepted_password(self):
         submit_password(self.client, self.user)
 
         self.client.post(reverse("account_logout"))
 
-        self.assertRedirects(self.client.get(CODE_URL), reverse("login"))
+        self.assertRedirects(self.client.get(CODE_URL), reverse("account_login"))
 
     def test_user_without_two_factor_is_not_asked_for_a_code(self):
         other = create_user("other")
@@ -291,58 +274,31 @@ class LoginWithTwoFactorTests(TwoFactorTestCase):
         self.assertRedirects(response, reverse("profile"))
 
 
+@override_settings(ENVIRONMENT="production")
 class OtherWaysInTests(TwoFactorTestCase):
     """Routes besides the login form must not stand in for the second factor."""
 
-    def activation_url(self) -> str:
-        return reverse(
-            "activate_account",
-            kwargs={
-                "uidb64": urlsafe_base64_encode(force_bytes(self.user.pk)),
-                "token": account_activation_token.make_token(self.user),
-            },
-        )
-
-    def test_email_confirmation_link_logs_in_without_two_factor(self):
-        response = self.client.get(self.activation_url())
-
-        self.assertRedirects(response, reverse("profile"))
-        self.assertEqual(self.client.session[SESSION_KEY], str(self.user.pk))
-
-    def test_email_confirmation_link_does_not_log_in_with_two_factor(self):
-        enable_two_factor(self.user)
-        self.user.profile.email_confirmed = False
-        self.user.profile.save()
-
-        response = self.client.get(self.activation_url(), follow=True)
-
-        self.assertRedirects(response, reverse("login"))
-        self.assertContains(response, "Your email address is confirmed. Please log in.")
-        self.assertNotIn(SESSION_KEY, self.client.session)
-        self.user.profile.refresh_from_db()
-        self.assertTrue(self.user.profile.email_confirmed)
-
     def test_password_reset_does_not_log_in_or_remove_two_factor(self):
         enable_two_factor(self.user)
-        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
-        token = default_token_generator.make_token(self.user)
-        set_password_url = self.client.get(
-            reverse("password_reset_confirm", kwargs={"uidb64": uid, "token": token})
-        ).url
+        self.client.post(reverse("account_reset_password"), {"email": self.user.email})
+        reset_path = re.search(
+            r"http://testserver(\S+/password/reset/key/\S+)", mail.outbox[0].body
+        )[1]
+        set_password_path = self.client.get(reset_path).url
 
         response = self.client.post(
-            set_password_url,
+            set_password_path,
             {
-                "new_password1": "a-brand-new-passphrase",
-                "new_password2": "a-brand-new-passphrase",
+                "password1": "a-brand-new-passphrase",
+                "password2": "a-brand-new-passphrase",
             },
         )
 
-        self.assertRedirects(response, reverse("password_reset_complete"))
+        self.assertRedirects(response, reverse("account_reset_password_from_key_done"))
         self.assertNotIn(SESSION_KEY, self.client.session)
         self.assertTrue(has_two_factor(self.user))
         response = self.client.post(
-            reverse("login"),
+            reverse("account_login"),
             {"login": self.user.username, "password": "a-brand-new-passphrase"},
         )
         self.assertRedirects(response, CODE_URL)

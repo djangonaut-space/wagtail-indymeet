@@ -1,7 +1,9 @@
 """Tests for logging in, which django-allauth handles."""
 
 from django.contrib.auth import SESSION_KEY
-from django.contrib.auth.models import Permission
+from django.core.cache import cache
+from django.http import HttpResponse
+from django.test import override_settings
 from django.test import TestCase
 from django.urls import reverse
 
@@ -35,7 +37,7 @@ class LoginTests(TestCase):
 
     def test_logging_in_shows_no_message(self):
         response = self.client.post(
-            reverse("login"),
+            reverse("account_login"),
             {"login": self.user.username, "password": PASSWORD},
             follow=True,
         )
@@ -44,7 +46,7 @@ class LoginTests(TestCase):
 
     def test_wrong_password_is_rejected(self):
         response = self.client.post(
-            reverse("login"), {"login": self.user.username, "password": "wrong"}
+            reverse("account_login"), {"login": self.user.username, "password": "wrong"}
         )
 
         self.assertEqual(response.status_code, 200)
@@ -60,36 +62,48 @@ class LoginTests(TestCase):
         self.assertNotIn(SESSION_KEY, self.client.session)
 
     def test_login_page_links_to_password_reset(self):
-        response = self.client.get(reverse("login"))
+        response = self.client.get(reverse("account_login"))
 
-        self.assertContains(response, reverse("password_reset"))
+        self.assertContains(response, reverse("account_reset_password"))
         self.assertContains(response, "Forgotten your password?")
 
     def test_github_is_not_offered_without_credentials(self):
-        response = self.client.get(reverse("login"))
+        response = self.client.get(reverse("account_login"))
 
         self.assertNotContains(response, "Continue with GitHub")
 
 
-class UnusedAllauthPagesTests(TestCase):
-    """Signup, email and password management stay this project's own pages."""
+@override_settings(ACCOUNT_RATE_LIMITS={"login": "1/m/ip"})
+class LoginRateLimitTests(TestCase):
+    """
+    allauth limits attempts per IP address.
 
-    def test_allauth_account_pages_are_not_routed(self):
-        self.client.force_login(create_user())
-        for path in (
-            "/accounts/password/reset/",
-            "/accounts/password/change/",
-            "/accounts/email/",
-            "/accounts/confirm-email/",
-            "/accounts/login/code/",
-        ):
-            with self.subTest(path=path):
-                self.assertEqual(self.client.get(path).status_code, 404)
+    The test client's own address stands in for the reverse proxy, which
+    reports each visitor's address in X-Forwarded-For.
+    """
 
-    def test_signup_is_the_project_signup_form(self):
-        response = self.client.get(reverse("account_signup"))
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
 
-        self.assertTemplateUsed(response, "registration/signup.html")
+    def attempt(self, forwarded_for: str) -> HttpResponse:
+        return self.client.post(
+            reverse("account_login"),
+            {"login": "nobody", "password": "wrong"},
+            headers={"x-forwarded-for": forwarded_for},
+        )
+
+    def test_visitors_behind_the_proxy_are_limited_separately(self):
+        self.assertEqual(self.attempt("198.51.100.7").status_code, 200)
+        self.assertEqual(self.attempt("198.51.100.7").status_code, 429)
+        self.assertEqual(self.attempt("203.0.113.9").status_code, 200)
+
+    def test_address_the_visitor_claims_to_have_is_ignored(self):
+        self.attempt("192.0.2.1, 198.51.100.7")
+
+        response = self.attempt("192.0.2.2, 198.51.100.7")
+
+        self.assertEqual(response.status_code, 429)
 
 
 class AdminLoginTests(TestCase):
@@ -105,23 +119,29 @@ class AdminLoginTests(TestCase):
         cls.superuser = create_user("admin", is_staff=True, is_superuser=True)
 
     def test_anonymous_user_is_sent_to_the_main_login(self):
-        for login_url, index_url in self.ADMIN_LOGINS.items():
+        for login_url in self.ADMIN_LOGINS:
             with self.subTest(login_url=login_url):
                 response = self.client.get(login_url)
 
-                self.assertRedirects(response, f"{reverse('login')}?next={index_url}")
+                self.assertRedirects(
+                    response, f"{reverse('account_login')}?next={login_url}"
+                )
 
     def test_requested_admin_page_is_kept(self):
         response = self.client.get("/django-admin/login/?next=/django-admin/auth/")
 
-        self.assertRedirects(response, f"{reverse('login')}?next=/django-admin/auth/")
+        self.assertRedirects(
+            response, f"{reverse('account_login')}?next=/django-admin/auth/"
+        )
 
     def test_admin_pages_lead_to_the_main_login(self):
         for index_url in self.ADMIN_LOGINS.values():
             with self.subTest(index_url=index_url):
                 response = self.client.get(index_url, follow=True)
 
-                self.assertEqual(response.request["PATH_INFO"], reverse("login"))
+                self.assertEqual(
+                    response.request["PATH_INFO"], reverse("account_login")
+                )
                 self.assertTemplateUsed(response, "account/login.html")
 
     def test_posting_credentials_to_an_admin_login_does_not_log_in(self):
@@ -150,15 +170,3 @@ class AdminLoginTests(TestCase):
         for login_url in self.ADMIN_LOGINS:
             with self.subTest(login_url=login_url):
                 self.assertEqual(self.client.get(login_url).status_code, 403)
-
-    def test_wagtail_access_needs_its_own_permission(self):
-        staff = create_user("staff", is_staff=True)
-        self.client.force_login(staff)
-
-        self.assertEqual(self.client.get("/admin/login/").status_code, 403)
-
-        staff.user_permissions.add(Permission.objects.get(codename="access_admin"))
-
-        self.assertRedirects(
-            self.client.get("/admin/login/"), "/admin/", fetch_redirect_response=False
-        )

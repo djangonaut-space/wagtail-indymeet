@@ -7,8 +7,7 @@ import responses as rsps
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
-from accounts.factories import UserFactory
-from accounts.models import UserProfile
+from accounts.factories import EmailAddressFactory, UserFactory
 
 BD_SETTINGS = {"BUTTONDOWN_API_KEY": "test-api-key"}
 _BASE_URL = "https://api.buttondown.email/v1"
@@ -20,7 +19,7 @@ class SyncButtondownCommandTests(TestCase):
     synchronously. responses intercepts at the HTTP layer to verify the correct
     users are synced without making real API calls.
 
-    Profile email_confirmed flags are set via queryset .update() to bypass
+    Emails are confirmed by creating the EmailAddress directly, which sends no
     signals during test setup — only the command run itself triggers HTTP calls.
     """
 
@@ -28,9 +27,9 @@ class SyncButtondownCommandTests(TestCase):
     @rsps.activate
     def test_syncs_active_confirmed_users(self):
         active1 = UserFactory.create(is_active=True)
-        UserProfile.objects.filter(pk=active1.profile.pk).update(email_confirmed=True)
+        EmailAddressFactory.create(user=active1)
         active2 = UserFactory.create(is_active=True)
-        UserProfile.objects.filter(pk=active2.profile.pk).update(email_confirmed=True)
+        EmailAddressFactory.create(user=active2)
         UserFactory.create(is_active=False)
 
         _ids = iter(["uuid-cmd-1", "uuid-cmd-2"])
@@ -51,8 +50,7 @@ class SyncButtondownCommandTests(TestCase):
     @override_settings(**BD_SETTINGS)
     @rsps.activate
     def test_skips_users_with_unconfirmed_email(self):
-        user = UserFactory.create(is_active=True)
-        UserProfile.objects.filter(pk=user.profile.pk).update(email_confirmed=False)
+        UserFactory.create(is_active=True)
 
         call_command("sync_buttondown", stdout=StringIO(), stderr=StringIO())
 
@@ -62,7 +60,7 @@ class SyncButtondownCommandTests(TestCase):
     @rsps.activate
     def test_dry_run_does_not_sync(self):
         user = UserFactory.create(is_active=True)
-        UserProfile.objects.filter(pk=user.profile.pk).update(email_confirmed=True)
+        EmailAddressFactory.create(user=user)
 
         out = StringIO()
         call_command("sync_buttondown", dry_run=True, stdout=out, stderr=StringIO())
@@ -74,7 +72,7 @@ class SyncButtondownCommandTests(TestCase):
     @rsps.activate
     def test_aborts_when_not_configured(self):
         user = UserFactory.create(is_active=True)
-        UserProfile.objects.filter(pk=user.profile.pk).update(email_confirmed=True)
+        EmailAddressFactory.create(user=user)
 
         err = StringIO()
         call_command("sync_buttondown", stdout=StringIO(), stderr=err)

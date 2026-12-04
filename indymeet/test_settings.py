@@ -17,11 +17,14 @@ TASKS = {
     }
 }
 
-# Tests opt in to the two-factor deadline explicitly with override_settings.
-TWO_FACTOR_REQUIRED_FROM = None
+# Tests opt in to the staff two-factor requirement with override_settings.
+TWO_FACTOR_REQUIRED_FOR_STAFF = False
 
 # allauth's rate limits count attempts in the cache, which outlives a test.
 ACCOUNT_RATE_LIMITS = False
+
+# The test client and the live server speak http, whatever BASE_URL says.
+ACCOUNT_DEFAULT_HTTP_PROTOCOL = "http"
 
 # GitHub sign-in is off unless a test turns it on, whatever the local
 # environment has in GITHUB_OAUTH_CLIENT_ID.

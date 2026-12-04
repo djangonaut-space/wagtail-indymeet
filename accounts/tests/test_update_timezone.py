@@ -22,7 +22,7 @@ class UpdateTimezoneViewTests(TestCase):
         )
         self.assertRedirects(
             response,
-            f"{reverse('login')}?next={self.update_timezone_url}",
+            f"{reverse('account_login')}?next={self.update_timezone_url}",
         )
 
     def test_saves_valid_timezone(self):

@@ -1,11 +1,10 @@
+from allauth.account.forms import default_token_generator
+from allauth.account.utils import user_pk_to_url_str
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
-from django.contrib.auth.tokens import default_token_generator
 from django.core.management.base import BaseCommand
 from django.urls import reverse
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_encode
 
 from home.email import send
 
@@ -42,11 +41,12 @@ class Command(BaseCommand):
                 emails_sent += 1
                 continue
 
-            uidb64 = urlsafe_base64_encode(force_bytes(user.pk))
-            token = default_token_generator.make_token(user)
             reset_path = reverse(
-                "password_reset_confirm",
-                kwargs={"uidb64": uidb64, "token": token},
+                "account_reset_password_from_key",
+                kwargs={
+                    "uidb36": user_pk_to_url_str(user),
+                    "key": default_token_generator.make_token(user),
+                },
             )
             send(
                 email_template="unusable_password_notification",

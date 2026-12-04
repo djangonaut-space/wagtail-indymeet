@@ -13,6 +13,7 @@ from django.core import mail
 from django.test import Client
 from django.urls import reverse
 
+from accounts.factories import EmailAddressFactory
 from accounts.models import CustomUser
 
 PASSWORD = "correct-horse-battery-staple"
@@ -24,8 +25,7 @@ def create_user(username: str = "astronaut", **kwargs) -> CustomUser:
     user = CustomUser.objects.create_user(
         username=username, password=PASSWORD, **kwargs
     )
-    user.profile.email_confirmed = True
-    user.profile.save()
+    EmailAddressFactory.create(user=user)
     return user
 
 
@@ -52,7 +52,8 @@ def recovery_codes(user: CustomUser) -> list[str]:
 def submit_password(client: Client, user: CustomUser, **extra: str):
     """Post the login form, the first step of logging in."""
     return client.post(
-        reverse("login"), {"login": user.username, "password": PASSWORD, **extra}
+        reverse("account_login"),
+        {"login": user.username, "password": PASSWORD, **extra},
     )
 
 

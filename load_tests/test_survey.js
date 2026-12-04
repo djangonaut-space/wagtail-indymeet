@@ -13,7 +13,7 @@ export default function () {
   check(res, { "status was 200": (r) => r.status == 200 });
   res = res.submitForm({
     formSelector: 'form',
-    fields: { username: `load_test${__ITER}`, password: PASSWORD },
+    fields: { login: `load_test${__ITER}`, password: PASSWORD },
   });
   check(res, { "status was 200": (r) => r.status == 200 });
   res = http.get("https://djangonaut.space/survey_response/create/load-test/");

@@ -1,12 +1,13 @@
 from django.db import migrations
 
 
-def create_email_addresses(apps, schema_editor):
+def copy_to_allauth(apps, schema_editor):
     """
-    Give every existing user an allauth ``EmailAddress`` matching their profile.
+    Give every existing user an allauth ``EmailAddress``, verified if they had
+    confirmed their email.
 
-    New and changed profiles are mirrored by a signal receiver; this covers the
-    users who signed up before allauth was installed.
+    allauth tracks email verification from here on, so this carries over the
+    users who signed up before it was installed.
     """
     User = apps.get_model("accounts", "CustomUser")
     EmailAddress = apps.get_model("account", "EmailAddress")
@@ -30,6 +31,16 @@ def create_email_addresses(apps, schema_editor):
     )
 
 
+def copy_to_profiles(apps, schema_editor):
+    """Put what allauth knows back on the profiles when migrating backwards."""
+    UserProfile = apps.get_model("accounts", "UserProfile")
+    EmailAddress = apps.get_model("account", "EmailAddress")
+    verified = EmailAddress.objects.filter(primary=True, verified=True)
+    UserProfile.objects.filter(user__in=verified.values("user")).update(
+        email_confirmed=True
+    )
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ("accounts", "0021_discordmember_discordrole_and_more"),
@@ -37,5 +48,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(create_email_addresses, migrations.RunPython.noop),
+        migrations.RunPython(copy_to_allauth, copy_to_profiles),
     ]

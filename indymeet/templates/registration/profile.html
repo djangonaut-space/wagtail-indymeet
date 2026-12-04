@@ -45,7 +45,10 @@
                     </tr>
                     <tr class="border-b-2">
                         <td class="pt-4 pb-1 pr-6">{% translate "Email" %}</td>
-                        <td class="pt-4 pb-1 pr-6">{{ user.email }}</td>
+                        <td class="pt-4 pb-1 pr-6">
+                            {{ user.email }}
+                            <a href="{% url 'account_email' %}" class="ml-2">({% translate "Change" %})</a>
+                        </td>
                     </tr>
                     <tr class="border-b-2">
                         <td class="pt-4 pb-1 pr-6">{% translate "Email confirmed" %}</td>

@@ -49,14 +49,14 @@
                 </li>
                 {% if "login" not in request.path %}
                 <li>
-                    <a class="outline-link text-gray-700 transition hover:text-ds-purple cursor-pointer" href="{% url 'login' %}?next={{ next|default_if_none:request.path}}">
+                    <a class="outline-link text-gray-700 transition hover:text-ds-purple cursor-pointer" href="{% url 'account_login' %}?next={{ next|default_if_none:request.path}}">
                       {% trans "Login" %}
                     </a>
                 </li>
                 {% endif %}
                 {% if "signup" not in request.path %}
                 <li>
-                <a class="outline-link text-gray-700 transition hover:text-ds-purple cursor-pointer" href="{% url 'signup' %}?next={{ next }}">
+                <a class="outline-link text-gray-700 transition hover:text-ds-purple cursor-pointer" href="{% url 'account_signup' %}?next={{ next }}">
                       {% trans "Sign Up" %}
                     </a>
                 </li>
@@ -88,12 +88,12 @@
                       </a>
                     </li>
                     <li class="p-2">
-                      <a href="{% url 'password_change' %}" class="block outline-link text-gray-500 transition hover:text-ds-purple">
+                      <a href="{% url 'account_change_password' %}" class="block outline-link text-gray-500 transition hover:text-ds-purple">
                           {% trans "Update password" %}
                       </a>
                     </li>
                     <li class="p-2">
-                      <form action="{% url 'logout' %}" method="post">
+                      <form action="{% url 'account_logout' %}" method="post">
                         {% csrf_token %}
                         <button type="submit" class="block outline-link text-gray-500 transition hover:text-ds-purple">
                           {% trans "Logout" %}
@@ -170,19 +170,19 @@
                               </a>
                           </li>
                           <li class="p-2">
-                              <a class="block outline-link text-gray-500 transition hover:text-ds-purple"  href="{% url 'password_change' %}">
+                              <a class="block outline-link text-gray-500 transition hover:text-ds-purple"  href="{% url 'account_change_password' %}">
                                   {% trans "Update password" %}
                               </a>
                           </li>
                           <li class="p-2">
-                              <form action="{% url 'logout' %}" method="post">
+                              <form action="{% url 'account_logout' %}" method="post">
                                 {% csrf_token %}
                                 <button type="submit" class="block outline-link text-gray-500 transition hover:text-ds-purple">{% trans "Logout" %}</button>
                               </form>
                           </li>
                         {% else %} {# user.is_authenticated #}
                           <li class="p-2">
-                              <a class="block outline-link text-gray-500 transition hover:text-ds-purple"  href="{% url 'login'%}?next={{request.path}}">
+                              <a class="block outline-link text-gray-500 transition hover:text-ds-purple"  href="{% url 'account_login'%}?next={{request.path}}">
                                   {% trans "Login" %}
                               </a>
                           </li>

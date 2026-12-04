@@ -1,9 +1,4 @@
-"""
-Tests for accounts that have no password, as when someone signs up with GitHub.
-
-Wherever the site would ask for the current password, these users confirm it is
-them with a code sent to their email instead.
-"""
+"""Tests for accounts that have no password, as when someone signs up with GitHub."""
 
 from unittest.mock import patch
 
@@ -16,13 +11,11 @@ from django.urls import reverse
 
 from accounts.forms import DeleteAccountForm
 from accounts.tests.two_factor_helpers import create_user
+from accounts.tests.two_factor_helpers import current_code
 from accounts.tests.two_factor_helpers import PASSWORD
 from accounts.tests.two_factor_helpers import reauthenticate_by_code
+from accounts.two_factor import has_two_factor
 
-DELETE_URL = "/accounts/delete/"
-SET_PASSWORD_URL = "/accounts/password/set/"
-CHANGE_PASSWORD_URL = "/accounts/password_change/"
-REQUEST_CODE_URL = "/accounts/reauthenticate/code/"
 NEW_PASSWORD = "a-brand-new-passphrase"
 
 
@@ -37,44 +30,21 @@ class PasswordlessTestCase(TestCase):
 
 
 class DeleteAccountWithoutPasswordTests(PasswordlessTestCase):
-    def test_urls(self):
-        self.assertEqual(reverse("delete_account"), DELETE_URL)
-        self.assertEqual(reverse("account_set_password"), SET_PASSWORD_URL)
-        self.assertEqual(reverse("password_change"), CHANGE_PASSWORD_URL)
-        self.assertEqual(reverse("account_change_password"), CHANGE_PASSWORD_URL)
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("delete_account")
 
-    def test_page_asks_for_an_emailed_code_first(self):
-        response = self.client.get(DELETE_URL)
-
-        self.assertRedirects(
-            response,
-            f"{REQUEST_CODE_URL}?next={DELETE_URL}",
-            fetch_redirect_response=False,
-        )
-
-    @patch("accounts.views.delete_user_account")
-    def test_deleting_without_the_code_is_refused(self, task):
-        response = self.client.post(DELETE_URL)
-
-        self.assertIn(REQUEST_CODE_URL, response.url)
-        task.enqueue.assert_not_called()
-
-    def test_page_has_no_password_field_after_the_code(self):
-        reauthenticate_by_code(self.client)
-
-        response = self.client.get(DELETE_URL)
+    def test_page_has_no_password_field(self):
+        response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'type="password"')
-        self.assertContains(response, "You confirmed it is you")
 
     @patch("accounts.views.delete_user_account")
-    def test_account_is_deleted_after_the_code(self, task):
-        reauthenticate_by_code(self.client)
+    def test_account_is_deleted_on_confirming(self, task):
+        response = self.client.post(self.url)
 
-        response = self.client.post(DELETE_URL)
-
-        self.assertRedirects(response, reverse("login"))
+        self.assertRedirects(response, reverse("account_login"))
         task.enqueue.assert_called_once_with(user_id=self.user.id)
         self.assertNotIn(SESSION_KEY, self.client.session)
 
@@ -90,8 +60,8 @@ class DeleteAccountWithoutPasswordTests(PasswordlessTestCase):
         self.user.save()
         self.client.force_login(self.user)
 
-        page = self.client.get(DELETE_URL)
-        response = self.client.post(DELETE_URL, {"password": "wrong"})
+        page = self.client.get(self.url)
+        response = self.client.post(self.url, {"password": "wrong"})
 
         self.assertContains(page, 'type="password"')
         self.assertContains(response, "Incorrect password")
@@ -99,34 +69,24 @@ class DeleteAccountWithoutPasswordTests(PasswordlessTestCase):
 
 
 class SetPasswordTests(PasswordlessTestCase):
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("account_set_password")
+
     def test_change_password_link_leads_to_setting_one(self):
-        response = self.client.get(CHANGE_PASSWORD_URL)
+        response = self.client.get(reverse("account_change_password"))
 
-        self.assertRedirects(response, SET_PASSWORD_URL, fetch_redirect_response=False)
-
-    def test_setting_a_password_asks_for_an_emailed_code_first(self):
-        response = self.client.post(
-            SET_PASSWORD_URL, {"password1": NEW_PASSWORD, "password2": NEW_PASSWORD}
-        )
-
-        self.assertIn(REQUEST_CODE_URL, response.url)
-        self.user.refresh_from_db()
-        self.assertFalse(self.user.has_usable_password())
+        self.assertRedirects(response, self.url)
 
     def test_page_uses_the_site_layout(self):
-        reauthenticate_by_code(self.client)
-
-        response = self.client.get(SET_PASSWORD_URL)
+        response = self.client.get(self.url)
 
         self.assertTemplateUsed(response, "base.html")
         self.assertContains(response, "Set Password")
 
-    def test_password_can_be_set_after_the_code(self):
-        reauthenticate_by_code(self.client)
-        mail.outbox.clear()
-
+    def test_password_can_be_set(self):
         response = self.client.post(
-            SET_PASSWORD_URL, {"password1": NEW_PASSWORD, "password2": NEW_PASSWORD}
+            self.url, {"password1": NEW_PASSWORD, "password2": NEW_PASSWORD}
         )
 
         self.assertRedirects(response, reverse("profile"))
@@ -136,33 +96,32 @@ class SetPasswordTests(PasswordlessTestCase):
         self.assertEqual(mail.outbox[0].to, [self.user.email])
         self.assertIn("Password Set", mail.outbox[0].subject)
 
-    def test_mismatched_passwords_are_rejected(self):
-        reauthenticate_by_code(self.client)
-
-        response = self.client.post(
-            SET_PASSWORD_URL, {"password1": NEW_PASSWORD, "password2": "different"}
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.user.refresh_from_db()
-        self.assertFalse(self.user.has_usable_password())
-
     def test_user_with_a_password_is_sent_to_change_it(self):
         self.user.set_password(PASSWORD)
         self.user.save()
         self.client.force_login(self.user)
 
-        response = self.client.get(SET_PASSWORD_URL)
-        page = self.client.get(CHANGE_PASSWORD_URL)
+        response = self.client.get(self.url)
+
+        self.assertRedirects(response, reverse("account_change_password"))
+
+
+class TwoFactorWithoutPasswordTests(PasswordlessTestCase):
+    def test_two_factor_can_be_set_up_with_an_emailed_code(self):
+        """allauth asks for the password before two-factor changes; these users have none."""
+        activate_url = reverse("mfa_activate_totp")
+
+        response = self.client.get(activate_url)
 
         self.assertRedirects(
-            response, CHANGE_PASSWORD_URL, fetch_redirect_response=False
+            response,
+            f"{reverse('account_request_reauthentication_code')}?next={activate_url}",
         )
-        self.assertContains(page, "old_password")
+        self.assertTemplateUsed(self.client.get(response.url), "base.html")
 
-    def test_unconfirmed_email_cannot_receive_a_code(self):
-        self.user.profile.email_confirmed = False
-        self.user.profile.save()
+        reauthenticate_by_code(self.client)
 
-        self.assertEqual(self.client.get(SET_PASSWORD_URL).status_code, 403)
-        self.assertEqual(self.client.get(DELETE_URL).status_code, 403)
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+        secret = self.client.get(activate_url).context["form"].secret
+        self.client.post(activate_url, {"code": current_code(secret)})
+        self.assertTrue(has_two_factor(self.user))

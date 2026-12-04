@@ -37,7 +37,7 @@ def user(db) -> CustomUser:
 
 
 def submit_password(page: Page, user: CustomUser) -> None:
-    page.goto(reverse("login"))
+    page.goto(reverse("account_login"))
     page.get_by_label("Username").fill(user.username)
     page.get_by_label("Password").fill(PASSWORD)
     page.get_by_role("button", name="Login").click()
