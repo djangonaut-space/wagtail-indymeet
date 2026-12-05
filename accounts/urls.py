@@ -7,6 +7,7 @@ from .views import CustomPasswordResetView
 from .views import DeleteAccountView
 from .views import profile
 from .views import ResendConfirmationEmailView
+from .views import SetSharingPreferenceView
 from .views import SignUpView
 from .views import UpdateAvailabilityView
 from .views import UpdateEmailSubscriptionView
@@ -32,6 +33,11 @@ urlpatterns = [
         "profile/public/",
         UpdatePublicProfileView.as_view(),
         name="update_public_profile",
+    ),
+    path(
+        "profile/sharing/<str:token>/",
+        SetSharingPreferenceView.as_view(),
+        name="set_sharing_preference",
     ),
     path("signup/", SignUpView.as_view(), name="signup"),
     path(

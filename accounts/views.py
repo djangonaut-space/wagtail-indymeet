@@ -12,6 +12,7 @@ from django.contrib.auth.forms import PasswordResetForm, _unicode_ci_compare
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.mixins import UserPassesTestMixin
 from django.contrib.auth.views import PasswordResetView
+from django.core import signing
 from django.http import HttpRequest
 from django.http import HttpResponse
 from django.shortcuts import redirect
@@ -38,9 +39,12 @@ from .forms import EmailSubscriptionsChangeForm
 from .forms import PublicProfileForm
 from .forms import INTERESTED_IN_FIELDS
 from .forms import UserAvailabilityForm
+from .models import ProfileVisibility
+from .models import SharingPreference
 from .models import UserAvailability
 from .tasks import delete_user_account
 from .tokens import account_activation_token
+from .tokens import read_sharing_preference_token
 
 User = get_user_model()
 
@@ -246,6 +250,56 @@ class UpdatePublicProfileView(LoginRequiredMixin, UpdateView):
             "Your profile information has been updated successfully.",
         )
         return reverse("profile")
+
+
+class SetSharingPreferenceView(LoginRequiredMixin, View):
+    """Apply the sharing choice from a link in the sharing preference email.
+
+    Requiring login keeps mail clients that open links to scan them from
+    making the choice for someone. Every outcome lands on the public profile
+    page so the person can review the choice and fill in the rest.
+    """
+
+    def get(self, request: HttpRequest, token: str) -> HttpResponse:
+        try:
+            user_id, preference = read_sharing_preference_token(token)
+        except signing.SignatureExpired:
+            messages.warning(
+                request,
+                "That link has expired. You can choose how we share your "
+                "information below.",
+            )
+        except signing.BadSignature:
+            messages.error(request, "That link isn't valid.")
+        else:
+            self.apply(request, user_id, preference)
+        return redirect("update_public_profile")
+
+    def apply(self, request: HttpRequest, user_id: int, preference: str) -> None:
+        profile = request.user.profile
+        if user_id != request.user.pk:
+            messages.error(
+                request,
+                "That link was sent to a different account. Log in with that "
+                "account to use it, or choose how we share your information below.",
+            )
+        elif (
+            preference == SharingPreference.MAY_SHARE
+            and profile.profile_visibility == ProfileVisibility.PRIVATE
+        ):
+            messages.error(
+                request,
+                "Your information can't be shared in content while your profile "
+                "is not shared at all.",
+            )
+        else:
+            profile.sharing_preference = preference
+            profile.save(update_fields=["sharing_preference"])
+            messages.success(
+                request,
+                f"Saved your choice: {profile.get_sharing_preference_display()}. "
+                "You can add the rest of your profile below.",
+            )
 
 
 class UpdateEmailSubscriptionView(LoginRequiredMixin, UpdateView):

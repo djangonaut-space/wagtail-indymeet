@@ -1,0 +1,17 @@
+Hi {{ name }},
+
+We sometimes feature community members in blog posts, social media posts, conference talks and videos about Djangonaut Space or Django. Your profile now records whether we can include you, and it's currently set to "ask before sharing".
+
+If you're happy for us to share your information, use this link. You'll be asked to log in, then you can add your pronouns, photo and social links: {{ cta_link }}
+
+If you'd rather we never share your information, use this link: {{ do_not_share_link }}
+
+To keep things as they are, you don't need to do anything.
+
+These links expire on {{ expires_on|date:"F j, Y" }}. You can change your choice at any time from your profile: {{ profile_link }}
+
+Thank you,
+
+Djangonaut Space Organizers
+
+Don't like these emails? Unsubscribe: {{ unsubscribe_link }}
