@@ -260,6 +260,33 @@ class Session(models.Model):
             )
         return missing
 
+    def missing_setup(self) -> list[str]:
+        """Describe what still needs to be set up before the session runs.
+
+        Sessions are created with only a few fields and filled in over the
+        months before they start, so organizers use this to see what's left.
+        """
+        missing = []
+        if not self.description:
+            missing.append(_("Description"))
+        if not self.application_survey_id and not self.application_url:
+            missing.append(_("Application survey"))
+        if not VolunteerApplicationSurvey.objects.filter(session=self).exists():
+            missing.append(_("Volunteer application survey"))
+        if not self.available_projects.exists():
+            missing.append(_("Available projects"))
+        if not self.session_memberships.organizers().exists():
+            missing.append(_("Organizers"))
+        if not self.teams.exists():
+            missing.append(_("Teams"))
+        if not self.discord_invite_url:
+            missing.append(_("Discord invite URL"))
+        if not self.feedback_form_url:
+            missing.append(_("Feedback form URL"))
+        if not self.exit_survey_url:
+            missing.append(_("Exit survey URL"))
+        return missing
+
     def is_accepting_applications(self):
         """Determine if the current date is within the application window"""
         return (
