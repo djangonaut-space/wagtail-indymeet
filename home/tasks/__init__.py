@@ -1,5 +1,6 @@
 from home.tasks.discord_members import sync_discord_members_hourly
 from home.tasks.discord_session import (
+    create_session_discord_invite,
     setup_session_discord,
     teardown_session_discord,
 )
@@ -32,6 +33,7 @@ from home.tasks.testimonial_notifications import send_testimonial_notification
 from home.tasks.sync_event import sync_event
 
 __all__ = [
+    "create_session_discord_invite",
     "email_organizers_for_announcement",
     "post_announcement",
     "reject_waitlisted_user",
