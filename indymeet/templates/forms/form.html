@@ -6,6 +6,22 @@
   </div>
   {% endif %}
   {% for field in form %}
+  {% if field.field.widget.input_type == 'radio' %}
+  {# A radio group needs a fieldset; wrapping it in one label would nest labels. #}
+  <fieldset class="block">
+    <legend>{{ field.label }}</legend>
+    <div class="mt-1 space-y-2">
+      {% for radio in field %}
+      <label class="flex items-start gap-2" for="{{ radio.id_for_label }}">
+        {{ radio.tag }}
+        <span>{{ radio.choice_label }}</span>
+      </label>
+      {% endfor %}
+    </div>
+    {% if field.help_text %}<div class="text-gray-500"{% if field.auto_id %} id="{{ field.auto_id }}_helptext"{% endif %}>{{ field.help_text|safe }}</div>{% endif %}
+    {% if field.errors %}<ul class="text-red-700">{% for error in field.errors %}<li>{{ error }}</li>{% endfor %}</ul>{% endif %}
+  </fieldset>
+  {% else %}
   <label class="block">
     <span>{{ field.label }}</span>
     <!-- Checkbox -->
@@ -26,6 +42,7 @@
     {% if field.help_text %}<div class="text-gray-500"{% if field.auto_id %} id="{{ field.auto_id }}_helptext"{% endif %}>{{ field.help_text|safe }}</div>{% endif %}
     {% if field.errors %}<ul class="text-red-700">{% for error in field.errors %}<li>{{ error }}</li>{% endfor %}</ul>{% endif %}
   </label>
+  {% endif %}
   {% endfor %}
 </div>
 

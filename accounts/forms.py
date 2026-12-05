@@ -21,6 +21,13 @@ INTERESTED_IN_FIELDS = (
 
 TIMEZONE_CHOICES = tuple((tz, tz) for tz in sorted(available_timezones()))
 
+# forms/form.html renders each radio option on its own, so the styling has to
+# come from the widget rather than the template.
+RADIO_CLASSES = (
+    "mt-1 border-gray-300 text-indigo-600 shadow-sm focus:border-indigo-300 "
+    "focus:ring focus:ring-indigo-200 focus:ring-opacity-50"
+)
+
 
 class BaseCustomUserForm(forms.ModelForm):
     receive_newsletter = forms.BooleanField(
@@ -203,8 +210,8 @@ class PublicProfileForm(forms.ModelForm):
             "profile_visibility",
         )
         widgets = {
-            "sharing_preference": forms.RadioSelect,
-            "profile_visibility": forms.RadioSelect,
+            "sharing_preference": forms.RadioSelect(attrs={"class": RADIO_CLASSES}),
+            "profile_visibility": forms.RadioSelect(attrs={"class": RADIO_CLASSES}),
         }
         labels = {
             "sharing_preference": _("Share my information"),
