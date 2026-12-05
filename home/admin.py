@@ -34,7 +34,7 @@ from import_export import fields, resources
 from import_export.admin import ExportMixin
 
 from home import constants
-from home.integrations.discord.service import resolve_role_mentions
+from home.integrations.discord.service import discord_enabled, resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
 from home.services.github_stats import GitHubStatsCollector
 from home.services.survey_csv import volunteer_applications_csv
@@ -1183,7 +1183,8 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     def save_related(self, request, form, formsets, change) -> None:
         """Show reminder for superuser organizers to review group permissions.
 
-        A new session also gets copies of the base application surveys.
+        A new session also gets copies of the base application surveys, and
+        its Discord role and invite when Discord is configured.
         """
         current_organizer_count = set(
             form.instance.session_memberships.organizers().values_list("id", flat=True)
@@ -1210,6 +1211,8 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 
         if change:
             return
+        if discord_enabled():
+            tasks.create_session_discord_invite.enqueue(session_id=form.instance.pk)
         for slug in form.instance.copy_base_surveys():
             self.message_user(
                 request,
