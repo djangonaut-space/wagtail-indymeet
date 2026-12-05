@@ -88,6 +88,67 @@
           </div>
         </div>
 
+        <div class="row pt-4 pb-4">
+            <div class="col">
+              <h2 class="text-3xl inline-block">{% translate "Public Profile" %}</h2>
+              <a href="{% url 'update_public_profile' %}" class="ml-2">({% translate "Update" %})</a>
+          </div>
+        </div>
+        <div class="row pb-4">
+          <div class="col">
+            <table class="mb-6" data-testid="public-profile">
+                <tbody>
+                    {% with profile=user.profile %}
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Pronouns" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.pronouns|default:"" }}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Profile photo" %}</td>
+                        <td class="pt-4 pb-1 pr-6">
+                          {% if profile.bio_image %}
+                            <img src="{{ profile.bio_image.url }}" alt="{% translate 'Profile photo' %}" class="h-12 w-12 rounded-full object-cover">
+                          {% endif %}
+                        </td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "X" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{% if profile.x_handle %}@{{ profile.x_handle }}{% endif %}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Mastodon" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.mastodon_handle }}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Bluesky" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{% if profile.bluesky_handle %}@{{ profile.bluesky_handle }}{% endif %}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "LinkedIn" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.linkedin_url|urlize }}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Website" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.website_url|urlize }}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Blog" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.blog_url|urlize }}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Share my information" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.get_sharing_preference_display }}</td>
+                    </tr>
+                    <tr class="border-b-2">
+                        <td class="pt-4 pb-1 pr-6">{% translate "Profile visibility" %}</td>
+                        <td class="pt-4 pb-1 pr-6">{{ profile.get_profile_visibility_display }}</td>
+                    </tr>
+                    {% endwith %}
+                </tbody>
+            </table>
+          </div>
+        </div>
+
         {% if user_responses %}
         <div class="row pt-4 pb-4">
             <div class="col">

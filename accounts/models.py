@@ -15,6 +15,12 @@ from django.utils.translation import gettext_lazy as _
 from wagtail.models import Orderable
 
 from accounts.fields import DefaultOneToOneField
+from accounts.social import (
+    normalize_bluesky_handle,
+    normalize_mastodon_handle,
+    normalize_x_handle,
+    validate_linkedin_url,
+)
 from home import constants
 from home.slots import Slot
 
@@ -231,13 +237,68 @@ class DiscordMember(models.Model):
         return f"@{self.username}"
 
 
+class SharingPreference(models.TextChoices):
+    """Whether Djangonaut Space may feature someone's information in its content."""
+
+    DO_NOT_SHARE = "do_not_share", _("Do not share")
+    MAY_SHARE = "may_share", _(
+        "Information can be shared in blog posts, social media posts, conference "
+        "talks and videos about Djangonaut Space or Django"
+    )
+    ASK_FIRST = "ask_first", _("Ask before sharing")
+
+
+class ProfileVisibility(models.TextChoices):
+    """Who can see someone's profile information on the site."""
+
+    PUBLIC = "public", _("Publicly available")
+    COMMUNITY = "community", _("Only to Djangonaut Space community members")
+    PRIVATE = "private", _("Not shared at all")
+
+
 class UserProfile(models.Model):
     user = DefaultOneToOneField(
         "CustomUser", create=True, on_delete=models.CASCADE, related_name="profile"
     )
     pronouns = models.CharField(max_length=20, blank=True, null=True)
     bio = models.TextField(blank=True, null=True)
-    bio_image = models.ImageField(blank=True, null=True)
+    bio_image = models.ImageField(blank=True, null=True, verbose_name="Profile photo")
+    # Handles are stored normalized (see accounts.social), but the fields are
+    # long enough to hold the profile URL someone pastes before it's cleaned.
+    x_handle = models.CharField(
+        "X handle", max_length=255, blank=True, default="", help_text="e.g. @name"
+    )
+    mastodon_handle = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="e.g. @name@fosstodon.org or your profile URL",
+    )
+    bluesky_handle = models.CharField(
+        "Bluesky handle",
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="e.g. name.bsky.social",
+    )
+    linkedin_url = models.URLField(
+        "LinkedIn URL", blank=True, default="", validators=[validate_linkedin_url]
+    )
+    website_url = models.URLField("Website", blank=True, default="")
+    blog_url = models.URLField("Blog", blank=True, default="")
+    sharing_preference = models.CharField(
+        max_length=20,
+        choices=SharingPreference,
+        default=SharingPreference.ASK_FIRST,
+        help_text="Whether Djangonaut Space may feature your information in "
+        "content about Djangonaut Space or Django.",
+    )
+    profile_visibility = models.CharField(
+        max_length=20,
+        choices=ProfileVisibility,
+        default=ProfileVisibility.COMMUNITY,
+        help_text="Who can see your profile information on this site.",
+    )
     accepted_coc = models.BooleanField(default=False)
     email_confirmed = models.BooleanField(default=False)
     receiving_newsletter = models.BooleanField(default=False)
@@ -288,11 +349,48 @@ class UserProfile(models.Model):
                 Lower("discord_username"),
                 condition=~Q(discord_username=""),
                 name="unique_discord_username_ci",
-            )
+            ),
+            # Featuring someone in public content while hiding their profile
+            # on the site would contradict itself.
+            models.CheckConstraint(
+                condition=~Q(
+                    profile_visibility=ProfileVisibility.PRIVATE,
+                    sharing_preference=SharingPreference.MAY_SHARE,
+                ),
+                name="private_profile_not_shareable",
+                violation_error_message=_(
+                    "Your information can't be shared in content while your "
+                    "profile is not shared at all."
+                ),
+            ),
         ]
 
     def __str__(self):
         return self.user.username
+
+    def clean(self) -> None:
+        errors = {}
+        for field_name, normalize in (
+            ("x_handle", normalize_x_handle),
+            ("mastodon_handle", normalize_mastodon_handle),
+            ("bluesky_handle", normalize_bluesky_handle),
+        ):
+            try:
+                setattr(self, field_name, normalize(getattr(self, field_name)))
+            except ValidationError as error:
+                errors[field_name] = error
+        if (
+            self.profile_visibility == ProfileVisibility.PRIVATE
+            and self.sharing_preference == SharingPreference.MAY_SHARE
+        ):
+            # Same rule as the private_profile_not_shareable constraint, but
+            # reported on the field so the form shows it beside the choice.
+            errors["sharing_preference"] = _(
+                "Your information can't be shared in content while your "
+                "profile is not shared at all."
+            )
+        if errors:
+            raise ValidationError(errors)
 
     def make_token(self):
         return TimestampSigner().sign(self.user.id)

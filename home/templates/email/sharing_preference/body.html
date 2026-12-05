@@ -1,0 +1,29 @@
+{% extends "email/base.html" %}
+
+{% block preheader %}Choose how Djangonaut Space shares your information{% endblock preheader %}
+
+{% block before_cta %}
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    We sometimes feature community members in blog posts, social media posts, conference
+    talks and videos about Djangonaut Space or Django. Your profile now records whether
+    we can include you, and it's currently set to <strong>ask before sharing</strong>.
+  </p>
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    If you're happy for us to share your information, use the button below. You'll be asked
+    to log in, then you can add your pronouns, photo and social links.
+  </p>
+{% endblock before_cta %}
+
+{% block cta_button_text %}Share my information{% endblock cta_button_text %}
+
+{% block after_cta %}
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    If you'd rather we never share your information,
+    <a href="{{ do_not_share_link }}" style="color: #5c0287;">choose "do not share"</a>.
+    To keep things as they are, you don't need to do anything.
+  </p>
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    These links expire on {{ expires_on|date:"F j, Y" }}. You can change your choice at any time
+    from your <a href="{{ profile_link }}" style="color: #5c0287;">profile</a>.
+  </p>
+{% endblock after_cta %}

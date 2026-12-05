@@ -24,6 +24,7 @@ from accounts.models import (
     UserAvailability,
     UserProfile,
 )
+from accounts.resources import PROFILE_EXPORT_COLUMNS, ProfileExportResource
 from home.models.session import SessionMembership
 from indymeet.admin import DescriptiveSearchMixin
 
@@ -83,7 +84,7 @@ class RelatedUserPastSessionMemberFilter(PastSessionMemberFilter):
     user_field = "user"
 
 
-class CustomUserResource(ModelResource):
+class CustomUserResource(ProfileExportResource):
     """Export resource for CustomUser, including the profile fields shown in list_display."""
 
     github_username = Field(
@@ -101,8 +102,12 @@ class CustomUserResource(ModelResource):
         exclude = ("password",)
 
 
-class UserProfileExportResource(ModelResource):
-    """Export resource for linking a UserProfile to a Discord member by username."""
+class UserProfileExportResource(ProfileExportResource):
+    """Export resource for UserProfile.
+
+    The id, user and Discord username columns match UserProfileImportResource,
+    so an edited export can be imported to link profiles to Discord members.
+    """
 
     class Meta:
         model = UserProfile
@@ -113,6 +118,7 @@ class UserProfileExportResource(ModelResource):
             "user__username",
             "user__first_name",
             "user__last_name",
+            *PROFILE_EXPORT_COLUMNS,
         )
 
 
