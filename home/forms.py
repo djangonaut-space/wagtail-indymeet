@@ -54,6 +54,28 @@ from home.widgets import RadioSelectSurvey
 from home.widgets import RatingSurvey
 
 
+class SurveyTextField(forms.CharField):
+    """A survey text answer with a character limit shown to the applicant.
+
+    The limit is added to the help text and drives the counter in the survey
+    template. Browsers submit textarea newlines as ``\\r\\n``, so they are
+    stored as ``\\n`` to count as one character, matching the counter.
+    """
+
+    def __init__(self, *, min_length: int, character_limit: int, **kwargs) -> None:
+        self.character_limit = character_limit
+        super().__init__(
+            validators=[
+                MinLengthValidator(min_length),
+                MaxLengthValidator(character_limit),
+            ],
+            **kwargs,
+        )
+
+    def to_python(self, value: object) -> str:
+        return super().to_python(value).replace("\r\n", "\n")
+
+
 def make_choices(question: Question) -> list[tuple[str, str]]:
     choices = []
     for choice in question.choices.split(","):
@@ -139,16 +161,14 @@ class BaseSurveyForm(forms.Form):
                     input_formats=constants.DATE_INPUT_FORMAT,
                 )
             elif question.type_field == TypeField.TEXT_AREA:
-                self.fields[field_name] = forms.CharField(
+                self.fields[field_name] = SurveyTextField(
                     label=question.label,
                     widget=forms.Textarea,
-                    validators=[
-                        MinLengthValidator(
-                            constants.SURVEY_FIELD_VALIDATORS["min_length"]["text_area"]
-                        ),
-                        MaxLengthValidator(
-                            constants.SURVEY_FIELD_VALIDATORS["max_length"]["text_area"]
-                        ),
+                    min_length=constants.SURVEY_FIELD_VALIDATORS["min_length"][
+                        "text_area"
+                    ],
+                    character_limit=constants.SURVEY_FIELD_VALIDATORS["max_length"][
+                        "text_area"
                     ],
                 )
             elif question.type_field == TypeField.RATING:
@@ -162,20 +182,22 @@ class BaseSurveyForm(forms.Form):
                 )
                 self.fields[field_name].widget.num_ratings = int(question.choices)
             else:
-                self.fields[field_name] = forms.CharField(
+                self.fields[field_name] = SurveyTextField(
                     label=question.label,
-                    validators=[
-                        MinLengthValidator(
-                            constants.SURVEY_FIELD_VALIDATORS["min_length"]["text"]
-                        ),
-                        MaxLengthValidator(
-                            constants.SURVEY_FIELD_VALIDATORS["max_length"]["text"]
-                        ),
+                    min_length=constants.SURVEY_FIELD_VALIDATORS["min_length"]["text"],
+                    character_limit=constants.SURVEY_FIELD_VALIDATORS["max_length"][
+                        "text"
                     ],
                 )
 
-            self.fields[field_name].required = question.required
-            self.fields[field_name].help_text = question.help_text
+            field = self.fields[field_name]
+            field.required = question.required
+            field.help_text = question.help_text
+            if isinstance(field, SurveyTextField):
+                limit_text = _("Maximum %(limit)s characters.") % {
+                    "limit": field.character_limit
+                }
+                field.help_text = "\n".join(filter(None, [field.help_text, limit_text]))
             self.field_names.append(field_name)
 
         # Add project preference field if survey is associated with a session
