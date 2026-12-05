@@ -11,6 +11,8 @@
       WeasyPrint
       can't pick a weight from variable fonts and draws box-shadow as a
       rectangle, so the fonts are static files and the shadow is a third shape.
+      The fonts include the Latin Extended subset so names with diacritical
+      marks (e.g. Šá) don't fall back to a system font.
     {% endcomment %}
     <style>
       @page {
@@ -31,9 +33,9 @@
       }
 
       @font-face {
-        font-family: "Indie Flower";
+        font-family: "Patrick Hand";
         font-weight: 400;
-        src: url("fonts/indie-flower-regular.ttf") format("truetype");
+        src: url("fonts/patrick-hand-regular.ttf") format("truetype");
       }
 
       :root {
@@ -51,8 +53,8 @@
         font-family: "Fraunces", serif;
       }
 
-      .indie-flower {
-        font-family: "Indie Flower", cursive;
+      .handwritten {
+        font-family: "Patrick Hand", cursive;
       }
 
       .inter {
@@ -164,7 +166,7 @@
         Achievement
       </h2>
       <div id="certificate__byline" class="inter">awarded to</div>
-      <p id="certificate__name" class="indie-flower">{{ name }}</p>
+      <p id="certificate__name" class="handwritten">{{ name }}</p>
       <p id="certificate__description" class="inter">
         This certificate is presented in recognition of your dedication,
         effort <br />
@@ -176,7 +178,7 @@
     <footer class="footer">
       <div id="certificate__date">
         <span class="inter">Date: </span>
-        <time datetime="{{ date|date:'Y-m-d' }}" class="indie-flower">{{ date|date:"Y-m-d" }}</time>
+        <time datetime="{{ date|date:'Y-m-d' }}" class="handwritten">{{ date|date:"Y-m-d" }}</time>
       </div>
       <div id="djangonaut-space-logo"></div>
     </footer>

@@ -3,9 +3,11 @@
 import datetime
 
 from django.test import TestCase
+from fontTools.ttLib import TTFont
 
 from accounts.factories import UserFactory
 from home.certificates import (
+    CERTIFICATE_ASSETS_DIR,
     certificate_filename,
     certificate_name,
     generate_certificate_pdf,
@@ -35,3 +37,22 @@ class CertificateTests(TestCase):
         with self.assertNoLogs("weasyprint", level="WARNING"):
             pdf = generate_certificate_pdf("Grace Hopper", END_DATE)
         self.assertTrue(pdf.startswith(b"%PDF"))
+
+    def test_fonts_cover_diacritics(self):
+        """Names with diacritical marks must not fall back to a system font.
+
+        Checks Latin-1 Supplement and Latin Extended-A letters, skipping the
+        deprecated ŉ and the long s ſ that no name uses.
+        """
+        letters = [
+            chr(code)
+            for code in range(0xC0, 0x17F)
+            if chr(code).isalpha() and chr(code) != "ŉ"
+        ]
+        fonts = sorted((CERTIFICATE_ASSETS_DIR / "fonts").glob("*.ttf"))
+        self.assertEqual(len(fonts), 3)
+        for path in fonts:
+            cmap = TTFont(path).getBestCmap()
+            with self.subTest(font=path.name):
+                missing = [char for char in letters if ord(char) not in cmap]
+                self.assertEqual(missing, [])
