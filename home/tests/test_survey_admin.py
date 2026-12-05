@@ -256,6 +256,19 @@ class SurveyCSVExportTest(TestCase):
             f"survey_{self.survey.slug}_responses.csv", response["Content-Disposition"]
         )
 
+    def test_export_csv_view_single_scorer(self):
+        """The single scorer button downloads the anonymized CSV."""
+        url = reverse("admin:survey_export_csv", args=[self.survey.id])
+        response = self.client.post(
+            url, {"scorer_names": "", "generate_scorer_csv": "Generate"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            f"survey_{self.survey.slug}_single_scorer.csv",
+            response["Content-Disposition"],
+        )
+
 
 class SurveyCSVImportViewTest(TestCase):
     """Test the CSV import admin view."""

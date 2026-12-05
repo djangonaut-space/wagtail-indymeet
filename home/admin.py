@@ -1576,7 +1576,7 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         if request.method == "POST":
             form = SurveyCSVExportForm(request.POST)
             if form.is_valid():
-                return form.generate_csv(survey, request.POST)
+                return form.generate_csv(survey)
         else:
             form = SurveyCSVExportForm()
 
