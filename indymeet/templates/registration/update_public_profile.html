@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% load i18n static %}
+
+{% block title %}{% translate "Update Public Profile | Djangonaut Space" %}{% endblock %}
+{% block meta_title %}{% translate "Update Public Profile | Djangonaut Space" %}{% endblock %}
+
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/registration.css' %}">
+{% endblock extra_css %}
+
+{% block content %}
+<main class="mx-auto max-w-3xl px-2 py-8 md:px-4">
+    <div class="mb-12 md:mb-6">
+        <h1 class="mb-6 text-center text-5xl">{% translate "Update Public Profile" %}</h1>
+        <p class="text-center text-gray-600">
+          {% translate "Everything here is optional. Choose below whether we can feature your information and who can see it on this site." %}
+        </p>
+    </div>
+
+    <div class="mb-4 md:mb-8 md:rounded-xl md:p-16 md:shadow-lg">
+        <form method="post" enctype="multipart/form-data">
+          {% csrf_token %}
+          {% if form.instance.bio_image %}
+            <img src="{{ form.instance.bio_image.url }}" alt="{% translate 'Current profile photo' %}"
+                 class="mb-4 h-24 w-24 rounded-full object-cover">
+          {% endif %}
+          {{ form }}
+          <button type="submit" class="mt-4 action-button">{% translate "Save" %}</button>
+          <a class="cursor-pointer px-4 text-ds-purple hover:underline" href="{% url "profile" %}"> {% trans "Cancel" %}</a>
+        </form>
+    </div>
+</main>
+{% endblock content %}

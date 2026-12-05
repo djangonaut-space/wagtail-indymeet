@@ -18,6 +18,12 @@ PROFILE_FIELDS = (
     "discord_username",
     "discord_member",
     "timezone",
+    "x_handle",
+    "mastodon_handle",
+    "bluesky_handle",
+    "linkedin_url",
+    "website_url",
+    "blog_url",
 )
 
 

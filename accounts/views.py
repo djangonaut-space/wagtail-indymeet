@@ -35,6 +35,7 @@ from .forms import CustomUserChangeForm
 from .forms import CustomUserCreationForm
 from .forms import DeleteAccountForm
 from .forms import EmailSubscriptionsChangeForm
+from .forms import PublicProfileForm
 from .forms import INTERESTED_IN_FIELDS
 from .forms import UserAvailabilityForm
 from .models import UserAvailability
@@ -229,6 +230,22 @@ class UpdateUserView(LoginRequiredMixin, UpdateView):
             user.profile.save()
             send_user_confirmation_email(self.request, user)
         return super().form_valid(form)
+
+
+class UpdatePublicProfileView(LoginRequiredMixin, UpdateView):
+    form_class = PublicProfileForm
+    template_name = "registration/update_public_profile.html"
+
+    def get_object(self, queryset=None):
+        return self.request.user.profile
+
+    def get_success_url(self):
+        messages.add_message(
+            self.request,
+            messages.INFO,
+            "Your profile information has been updated successfully.",
+        )
+        return reverse("profile")
 
 
 class UpdateEmailSubscriptionView(LoginRequiredMixin, UpdateView):

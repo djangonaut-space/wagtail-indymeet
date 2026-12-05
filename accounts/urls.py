@@ -10,6 +10,7 @@ from .views import ResendConfirmationEmailView
 from .views import SignUpView
 from .views import UpdateAvailabilityView
 from .views import UpdateEmailSubscriptionView
+from .views import UpdatePublicProfileView
 from .views import UpdateTimezoneView
 from .views import UpdateUserView
 
@@ -27,6 +28,11 @@ urlpatterns = [
     path("", include("django.contrib.auth.urls")),
     path("profile/", profile, name="profile"),
     path("profile/update/", UpdateUserView.as_view(), name="update_user"),
+    path(
+        "profile/public/",
+        UpdatePublicProfileView.as_view(),
+        name="update_public_profile",
+    ),
     path("signup/", SignUpView.as_view(), name="signup"),
     path(
         "activate/<uidb64>/<token>",

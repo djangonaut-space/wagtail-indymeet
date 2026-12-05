@@ -103,7 +103,7 @@ This is used directly by Wagtail. Don't delete it.
                         id="user-menu-button" aria-expanded="false" @click="showDropdown = !showDropdown">
                   <span class="sr-only">Open user menu</span>
                   <img class="w-12 h-12 rounded-full" src="
-                      {% if user.profile.bio_image %}{{ user.profile.bio_image }}{% else %}{% static 'img/favicon.png' %}{% endif %}"
+                      {% if user.profile.bio_image %}{{ user.profile.bio_image.url }}{% else %}{% static 'img/favicon.png' %}{% endif %}"
                        alt="Profile photo"/>
                 </button>
                 <div x-cloak

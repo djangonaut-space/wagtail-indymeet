@@ -181,6 +181,37 @@ class CustomUserChangeForm(BaseCustomUserForm):
             return email
 
 
+class PublicProfileForm(forms.ModelForm):
+    """The profile details people share with the community, and how they're shared.
+
+    Handles are normalized and the sharing choices checked in
+    ``UserProfile.clean``, so the admin applies the same rules.
+    """
+
+    class Meta:
+        model = UserProfile
+        fields = (
+            "pronouns",
+            "bio_image",
+            "x_handle",
+            "mastodon_handle",
+            "bluesky_handle",
+            "linkedin_url",
+            "website_url",
+            "blog_url",
+            "sharing_preference",
+            "profile_visibility",
+        )
+        widgets = {
+            "sharing_preference": forms.RadioSelect,
+            "profile_visibility": forms.RadioSelect,
+        }
+        labels = {
+            "sharing_preference": _("Share my information"),
+            "profile_visibility": _("Profile visibility"),
+        }
+
+
 class EmailSubscriptionsChangeForm(forms.ModelForm):
     class Meta:
         model = UserProfile
