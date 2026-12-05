@@ -31,6 +31,7 @@ Grant the bot these permissions when inviting it (or via a role):
 
 | Permission | Reason |
 |---|---|
+| Create Invite | Create each new session's invite |
 | Manage Channels | Create/update the session category and channels, edit permission overwrites |
 | Manage Roles | Create team/session/alumni roles and assign/remove member roles |
 | Manage Events | Create and update scheduled events (event sync) |
@@ -46,7 +47,7 @@ The bot token authenticates the app, but it doesn't put the bot *in* a server �
 1. In the Developer Portal, open the app's **OAuth2 → URL Generator** page.
 2. Under **Scopes**, check `bot`.
 3. Under **Bot Permissions**, check every permission listed in [Bot Permissions](#bot-permissions) above.
-4. Copy the generated URL and open it in a browser, then pick the target server and authorize. The URL should be: https://discord.com/oauth2/authorize?client_id=1524050868289405040&scope=bot&permissions=2903252132166736
+4. Copy the generated URL and open it in a browser, then pick the target server and authorize. The URL should be: https://discord.com/oauth2/authorize?client_id=1524050868289405040&scope=bot&permissions=2903252132166737
 5. In the server's role list, drag the bot's role above every role it manages (see the caveat above).
 
 ## The Bot's Own Role
@@ -68,6 +69,7 @@ The session actions look roles up by name (case-insensitively). These standing r
 These roles are created automatically when missing:
 
 - One role per team, named exactly after the team (setup)
+- One role per session, named after the session's short name, e.g. `Session 7` (session creation)
 - One role per session, named after the session title (teardown)
 - `Past Navigators`, `Past Captains`, `Past Session Organizers`, `Stars` (teardown)
 
@@ -113,6 +115,10 @@ The actions live in the **Discord** column of the Session changelist (Django adm
 Setup and teardown run as background tasks (`home/tasks/discord_session.py`) — the orchestration makes far too many Discord API calls for a request. Confirming the action enqueues the task and returns to the changelist; when the task finishes, the requesting user gets an email with the report (channels/roles touched, errors, and members that couldn't be matched to a Discord account). If the run had errors, superusers are CCed on that email so an admin can help fix the server.
 
 **Only one session may have Discord set up at a time.** Because teardown strips program roles from the whole server, an overlapping active session would lose access to its own channels. Setup and teardown both refuse to run while another session still has a Discord category recorded — tear the previous session down first. Teardown clears the category ID when it finishes, releasing the lock for the next session.
+
+### Session invite
+
+Adding a session in the admin enqueues `create_session_discord_invite`, which creates the session's short-name role and a never-expiring invite that grants it, then saves the invite as the session's Discord invite URL. Discord caps expiring invites at 7 days, which is why it doesn't expire at the end of the session. The invite points at the server's rules channel, or its system channel when there isn't one. A session that already has an invite URL is left alone, and failures are logged and leave the URL blank to fill in by hand.
 
 ### Set up Discord
 

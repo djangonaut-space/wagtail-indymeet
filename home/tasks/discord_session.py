@@ -21,6 +21,7 @@ from home.integrations.discord.session_service import (
     DiscordSessionTeardown,
     SetupReport,
     TeardownReport,
+    create_session_invite,
 )
 from home.models import Session
 from home.services.session_announcements import generate_announcements
@@ -83,6 +84,26 @@ def setup_session_discord(session_id: int, user_id: int) -> None:
             "cta_link": team_messages_url,
         },
     )
+
+
+@task()
+def create_session_discord_invite(session_id: int) -> None:
+    """Create the session's Discord role and invite, and save the invite URL.
+
+    A session that already has an invite URL keeps it, so an organizer's
+    hand-made invite isn't replaced.
+    """
+    session = Session.objects.get(pk=session_id)
+    if session.discord_invite_url:
+        return
+    try:
+        session.discord_invite_url = create_session_invite(session)
+    except (requests.RequestException, ValueError):
+        logger.exception(
+            "Creating the Discord invite failed for session %s", session_id
+        )
+        return
+    session.save(update_fields=["discord_invite_url"])
 
 
 @task()

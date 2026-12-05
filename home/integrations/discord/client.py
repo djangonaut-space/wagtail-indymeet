@@ -130,6 +130,33 @@ class DiscordClient:
         )
         return response.json()
 
+    def get_guild(self, *, guild_id: str) -> dict:
+        """Return the guild, including its rules and system channel ids."""
+        response = self._request("GET", f"/guilds/{guild_id}")
+        return response.json()
+
+    def create_channel_invite(
+        self,
+        *,
+        channel_id: str,
+        max_age: int = 0,
+        role_ids: list[str] | None = None,
+    ) -> dict:
+        """Create a unique invite to a channel and return it as JSON.
+
+        ``max_age`` is in seconds; Discord caps it at 7 days, and 0 means the
+        invite never expires. ``role_ids`` are granted to everyone who joins
+        through the invite, which needs the Manage Roles permission.
+        https://docs.discord.com/developers/resources/channel#create-channel-invite
+        """
+        payload: dict = {"max_age": max_age, "unique": True}
+        if role_ids:
+            payload["role_ids"] = role_ids
+        response = self._request(
+            "POST", f"/channels/{channel_id}/invites", json=payload
+        )
+        return response.json()
+
     def get_guild_roles(self, *, guild_id: str) -> list[dict]:
         """Return all roles on the guild, including the @everyone role."""
         response = self._request("GET", f"/guilds/{guild_id}/roles")
