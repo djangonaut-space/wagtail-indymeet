@@ -7,8 +7,15 @@ from django.urls import reverse
 from accounts.factories import UserFactory
 from home import constants
 from home.admin import SessionAdmin
-from home.factories import QuestionFactory, SessionFactory, SurveyFactory
-from home.forms import SessionAddForm
+from home.factories import (
+    OrganizerFactory,
+    QuestionFactory,
+    SessionFactory,
+    SurveyFactory,
+    TeamFactory,
+    VolunteerApplicationSurveyFactory,
+)
+from home.forms import DEFAULT_SESSION_DESCRIPTION, SessionAddForm
 from home.models import Session, SessionMembership, Survey
 
 
@@ -36,6 +43,63 @@ class SessionAdminReadonlyFieldsTests(TestCase):
         ):
             self.assertNotIn(field, form.base_fields)
             self.assertIn(field, model_admin.get_fields(request, self.session))
+
+
+class SessionReadinessTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.superuser = UserFactory.create(is_staff=True, is_superuser=True)
+        cls.ready = SessionFactory.create(
+            title="Ready",
+            description="A session.",
+            feedback_form_url="https://example.com/feedback",
+            exit_survey_url="https://example.com/exit",
+        )
+        VolunteerApplicationSurveyFactory.create(session=cls.ready)
+        team = TeamFactory.create(session=cls.ready)
+        cls.ready.available_projects.add(team.project)
+        OrganizerFactory.create(session=cls.ready)
+        cls.new = SessionFactory.create(
+            title="New", application_url=None, discord_invite_url=""
+        )
+
+    def test_missing_setup(self):
+        self.assertEqual(self.ready.missing_setup(), [])
+        self.assertEqual(
+            self.new.missing_setup(),
+            [
+                "Description",
+                "Application survey",
+                "Volunteer application survey",
+                "Available projects",
+                "Organizers",
+                "Teams",
+                "Discord invite URL",
+                "Feedback form URL",
+                "Exit survey URL",
+            ],
+        )
+
+    def test_check_readiness_action(self):
+        self.client.force_login(self.superuser)
+
+        response = self.client.post(
+            reverse("admin:home_session_changelist"),
+            {
+                "action": "check_readiness_action",
+                "_selected_action": [self.ready.pk, self.new.pk],
+            },
+            follow=True,
+        )
+
+        messages = [str(message) for message in response.context["messages"]]
+        self.assertIn("Ready is fully set up.", messages)
+        self.assertIn(
+            "New is missing: Description, Application survey, Volunteer "
+            "application survey, Available projects, Organizers, Teams, Discord "
+            "invite URL, Feedback form URL, Exit survey URL",
+            messages,
+        )
 
 
 class SessionAdminAddTests(TestCase):
@@ -106,6 +170,14 @@ class SessionAdminAddTests(TestCase):
 
         form = response.context["adminform"].form
         self.assertEqual(tuple(form.fields), SessionAddForm.Meta.fields)
+        self.assertNotIn("discord_invite_url", form.fields)
+        self.assertNotIn("feedback_form_url", form.fields)
+
+    def test_add_form_default_description(self):
+        response = self.client.get(self.add_url)
+
+        form = response.context["adminform"].form
+        self.assertEqual(form["description"].value(), DEFAULT_SESSION_DESCRIPTION)
 
     def test_change_form_keeps_all_fields(self):
         session = SessionFactory.create()
