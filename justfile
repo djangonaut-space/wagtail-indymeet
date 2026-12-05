@@ -8,6 +8,11 @@ django := "docker compose exec django"
 test_db_template := "template_wagtail_indymeet_test"
 django_playwright := "docker compose exec -e TEST_DB_TEMPLATE=" + test_db_template + " django"
 
+# List all available commands (default when running bare `just`)
+[default]
+list:
+    @just --list
+
 # Start all services in the background with file watching. Pass --attached to stream logs in the foreground instead.
 up:
     docker compose up -d

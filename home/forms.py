@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 from datetime import date
 
 from django import forms
@@ -16,6 +17,7 @@ from django.db.models import Exists, OuterRef
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.safestring import mark_safe
+from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 
 from accounts.fields import GitHubUsernameField
@@ -24,6 +26,7 @@ from accounts.models import DiscordMember
 from accounts.models import UserProfile
 from home import constants
 from home.models import (
+    Interview,
     Question,
     Team,
     SessionMembership,
@@ -31,16 +34,19 @@ from home.models import (
     Waitlist,
     Testimonial,
     Session,
+    VolunteerRoleApplication,
 )
 from home.models import Survey
 from home.models import TypeField
 from home.models import UserQuestionResponse
 from home.models import UserSurveyResponse
+from home.fields import PreferenceField
 from home.availability import (
     calculate_overlap,
     calculate_team_overlap,
     format_slots_as_ranges,
 )
+from home.services.survey_csv import single_scorer_csv, survey_responses_csv
 from home.validators import RatingValidator
 from home.widgets import CheckboxSelectMultipleSurvey
 from home.widgets import DateSurvey
@@ -237,6 +243,101 @@ class BaseSurveyForm(forms.Form):
 
 
 class CreateUserSurveyResponseForm(BaseSurveyForm):
+    VOLUNTEER_ROLES_FIELD = "volunteer_roles"
+
+    def __init__(self, *args, survey: Survey, user: CustomUser, **kwargs) -> None:
+        super().__init__(*args, survey=survey, user=user, **kwargs)
+        self.interviewed_roles: list[str] = []
+        self.skippable_field_names: tuple[str, ...] = ()
+        if hasattr(survey, "volunteer_application_survey"):
+            self.fields[self.VOLUNTEER_ROLES_FIELD] = PreferenceField(
+                choices=VolunteerRoleApplication.ROLES,
+                preferences=VolunteerRoleApplication.Preference.choices,
+                label=_("Which roles are you applying for?"),
+                help_text=_(
+                    "Pick up to three roles in order of preference. "
+                    "Only a 1st choice is required."
+                ),
+            )
+            self.order_fields([self.VOLUNTEER_ROLES_FIELD])
+            self._setup_interviewed_skip()
+
+    @classmethod
+    def volunteer_roles_data(cls, roles: list[str]) -> dict[str, str]:
+        """Form data that picks ``roles`` in order of preference."""
+        return {
+            f"{cls.VOLUNTEER_ROLES_FIELD}_{preference}": role
+            for preference, role in enumerate(roles, start=1)
+        }
+
+    def _setup_interviewed_skip(self) -> None:
+        """Let volunteers skip questions marked ``skip_for_interviewed``.
+
+        This applies when they passed the interview for every role they pick.
+        The questions are hidden in the browser as roles change. On submission
+        they're made optional and their values dropped, so a hidden question
+        can't block the form or be saved.
+        """
+        self.interviewed_roles = list(
+            Interview.objects.filter(user=self.user, passed=True).values_list(
+                "role", flat=True
+            )
+        )
+        if not self.interviewed_roles:
+            return
+        self.skippable_field_names = tuple(
+            to_field_name(question)
+            for question in self.questions
+            if question.skip_for_interviewed
+        )
+        if not self.skippable_field_names:
+            return
+        role_widgets = self.fields[self.VOLUNTEER_ROLES_FIELD].widget.widgets
+        for index, widget in enumerate(role_widgets):
+            widget.attrs["x-model"] = f"roles[{index}]"
+        for name in self.skippable_field_names:
+            if self.fields[name].required:
+                # The browser won't submit a form with a hidden required input.
+                self.fields[name].widget.attrs["x-bind:required"] = "!skipQuestions"
+        if self.is_bound and self.questions_skipped:
+            self.data = self.data.copy()
+            for name in self.skippable_field_names:
+                self.fields[name].required = False
+                self.data.pop(name, None)
+
+    def _picked_roles(self) -> list[str]:
+        """The role picked for each preference, in order, with "" for none."""
+        field = self.fields[self.VOLUNTEER_ROLES_FIELD]
+        return field.widget.decompress(self[self.VOLUNTEER_ROLES_FIELD].value())
+
+    @property
+    def questions_skipped(self) -> bool:
+        """Whether the skippable questions are hidden for the picked roles."""
+        if not self.skippable_field_names:
+            return False
+        picked = [role for role in self._picked_roles() if role]
+        return bool(picked) and set(picked) <= set(self.interviewed_roles)
+
+    @property
+    def interviewed_skip_state(self) -> str:
+        """Alpine state for hiding the skippable questions as roles are picked."""
+        return json.dumps(
+            {
+                "roles": self._picked_roles(),
+                "interviewedRoles": self.interviewed_roles,
+            }
+        )
+
+    @property
+    def answered_questions(self) -> list[Question]:
+        """The questions to save answers for, leaving out skipped ones."""
+        if not self.questions_skipped:
+            return list(self.questions)
+        return [
+            question
+            for question in self.questions
+            if to_field_name(question) not in self.skippable_field_names
+        ]
 
     def clean(self):
         cleaned_data = super().clean()
@@ -263,13 +364,22 @@ class CreateUserSurveyResponseForm(BaseSurveyForm):
                 user_survey_response=user_survey_response,
                 value=get_response_value(cleaned_data, question),
             )
-            for question in self.questions
+            for question in self.answered_questions
         ]
         UserQuestionResponse.objects.bulk_create(
             question_responses,
             update_conflicts=True,
             update_fields=("value",),
             unique_fields=("question", "user_survey_response"),
+        )
+
+        VolunteerRoleApplication.objects.bulk_create(
+            VolunteerRoleApplication(
+                response=user_survey_response, role=role, preference=preference
+            )
+            for preference, role in enumerate(
+                cleaned_data.get(self.VOLUNTEER_ROLES_FIELD, []), start=1
+            )
         )
 
         # Save project preferences if provided and session exists
@@ -400,219 +510,11 @@ class SurveyCSVExportForm(forms.Form):
         ]
         return scorers
 
-    def generate_csv(self, survey: Survey, request_data: dict) -> HttpResponse:
-        """
-        Generate CSV based on which button was clicked.
-
-        Args:
-            survey: The survey to export
-            request_data: POST data to check which button was clicked
-
-        Returns:
-            HttpResponse with CSV file
-        """
-        if "generate_scorer_csv" in request_data:
-            return self.generate_single_scorer_csv(survey)
-        else:
-            return self.generate_full_csv(survey)
-
-    def _get_project_preferences_by_user(
-        self, survey: Survey
-    ) -> tuple[list[tuple[int, str]], dict[int, set[int]]]:
-        """
-        Get each user's project preferences for the session tied to this survey.
-
-        Returns:
-            A tuple of:
-            - the session's available projects, as (project id, project name)
-              pairs ordered by project name
-            - a mapping of user id to the set of project ids they're interested in
-        """
-        session = getattr(survey, "application_session", None)
-        if not session:
-            return [], {}
-
-        ordered_projects = list(
-            session.available_projects.order_by("name").values_list("id", "name")
-        )
-
-        project_ids_by_user: dict[int, set[int]] = {}
-        for preference in ProjectPreference.objects.for_session(session):
-            project_ids_by_user.setdefault(preference.user_id, set()).add(
-                preference.project_id
-            )
-        return ordered_projects, project_ids_by_user
-
-    def _project_preference_row_values(
-        self,
-        user_id: int,
-        ordered_projects: list[tuple[int, str]],
-        project_ids_by_user: dict[int, set[int]],
-    ) -> list[str]:
-        """
-        Build one "Yes"/"" cell per project for a user's preference row.
-
-        A user with no ProjectPreference rows for the session hasn't opted out
-        of every project - per ProjectPreference's model docs, they're okay
-        with any project - so every column is marked "Yes" in that case.
-        """
-        user_project_ids = project_ids_by_user.get(user_id)
-        if user_project_ids is None:
-            return ["Yes"] * len(ordered_projects)
-        return [
-            "Yes" if project_id in user_project_ids else ""
-            for project_id, _ in ordered_projects
-        ]
-
-    def generate_full_csv(self, survey: Survey) -> HttpResponse:
-        """Generate CSV file with survey responses and scorer columns"""
-        scorer_names = self.cleaned_data.get("scorer_names", [])
-
-        # Get all responses for this survey with related data
-        responses = (
-            UserSurveyResponse.objects.filter(survey=survey)
-            .select_related("user", "tutorial_evaluation")
-            .prefetch_related("userquestionresponse_set__question")
-            .order_by("id")
-        )
-
-        # Get all questions for this survey
-        questions = survey.questions.all().order_by("ordering")
-
-        # Get project preferences by user for this survey's session, if any
-        ordered_projects, project_ids_by_user = self._get_project_preferences_by_user(
-            survey
-        )
-
-        # Create the HTTP response with CSV headers (UTF-8 encoded)
-        response = HttpResponse(content_type="text/csv; charset=utf-8")
-        response["Content-Disposition"] = (
-            f'attachment; filename="survey_{survey.slug}_responses.csv"'
-        )
-        # Add UTF-8 BOM to ensure Excel and other tools properly recognize UTF-8
-        response.write("\ufeff")
-
-        writer = csv.writer(response)
-
-        # Write header row
-        header = ["Response ID", "Submitter Name"]
-        # Add question labels as columns
-        header.extend([q.label for q in questions])
-        # Add one column per preferred project, marking each user's interest in it
-        header.extend(project_name for _, project_name in ordered_projects)
-        # Add Tutorial Result column
-        header.append("Tutorial Result")
-        # Add scorer columns
-        header.extend([f"{name} score" for name in scorer_names])
-        # Add Score and Selection Rank columns
-        header.append("Score")
-        header.append("Selection Rank")
-        writer.writerow(header)
-
-        # Write data rows
-        for response_obj in responses:
-            row = [
-                response_obj.id,
-                f"{response_obj.user.first_name} {response_obj.user.last_name}".strip()
-                or response_obj.user.email,
-            ]
-
-            # Get all question responses for this survey response
-            question_responses = {
-                qr.question_id: qr.value
-                for qr in response_obj.userquestionresponse_set.all()
-            }
-
-            # Add question responses in order
-            for question in questions:
-                row.append(question_responses.get(question.id, ""))
-
-            # Mark interest in each preferred project
-            row.extend(
-                self._project_preference_row_values(
-                    response_obj.user_id, ordered_projects, project_ids_by_user
-                )
-            )
-
-            # Add Tutorial Result column
-            evaluation = getattr(response_obj, "tutorial_evaluation", None)
-            row.append(
-                evaluation.get_result_display()
-                if evaluation and evaluation.result is not None
-                else ""
-            )
-
-            # Add empty scorer columns
-            row.extend([""] * len(scorer_names))
-
-            # Add empty Score and Selection Rank columns
-            row.append("")
-            row.append("")
-
-            writer.writerow(row)
-
-        return response
-
-    def generate_single_scorer_csv(self, survey: Survey) -> HttpResponse:
-        """
-        Generate anonymized Single Scorer CSV with only TEXT_AREA questions.
-        Suitable for session organizers to score anonymously.
-        """
-        # Get all responses for this survey with related data
-        responses = (
-            UserSurveyResponse.objects.filter(survey=survey)
-            .select_related("user")
-            .prefetch_related("userquestionresponse_set__question")
-            .order_by("id")
-        )
-
-        # Get only TEXT_AREA questions
-        questions = survey.questions.filter(type_field=TypeField.TEXT_AREA).order_by(
-            "ordering"
-        )
-
-        # Get project preferences by user for this survey's session, if any
-        ordered_projects, project_ids_by_user = self._get_project_preferences_by_user(
-            survey
-        )
-
-        # Create the HTTP response with CSV headers (UTF-8 encoded)
-        response = HttpResponse(content_type="text/csv; charset=utf-8")
-        response["Content-Disposition"] = (
-            f'attachment; filename="survey_{survey.slug}_single_scorer.csv"'
-        )
-        # Add UTF-8 BOM to ensure Excel and other tools properly recognize UTF-8
-        response.write("\ufeff")
-
-        writer = csv.writer(response)
-        header = ["Response ID"]
-        for question in questions:
-            header.extend([question.label, f"{question.label} Score"])
-        # Add one column per preferred project, marking each user's interest in it
-        header.extend(project_name for _, project_name in ordered_projects)
-        writer.writerow(header)
-
-        # Write data rows
-        for response_obj in responses:
-            row = [response_obj.id]
-            response_map = {
-                qr.question_id: qr.value
-                for qr in response_obj.userquestionresponse_set.all()
-            }
-            for question in questions:
-                # Add the response and an empty cell for the score.
-                row.extend([response_map.get(question.id, ""), ""])
-
-            # Mark interest in each preferred project
-            row.extend(
-                self._project_preference_row_values(
-                    response_obj.user_id, ordered_projects, project_ids_by_user
-                )
-            )
-
-            writer.writerow(row)
-
-        return response
+    def generate_csv(self, survey: Survey) -> HttpResponse:
+        """Build the CSV for the submit button that was clicked."""
+        if "generate_scorer_csv" in self.data:
+            return single_scorer_csv(survey)
+        return survey_responses_csv(survey, self.cleaned_data["scorer_names"])
 
 
 class SurveyCSVImportForm(forms.Form):
@@ -1218,6 +1120,42 @@ class SendSessionResultsForm(forms.Form):
     )
 
 
+class SessionAddForm(forms.ModelForm):
+    """Admin form for creating a session with only the fields needed up front.
+
+    The slug comes from the title. The application surveys and organizer
+    memberships are created when the session is saved, and the rest is filled
+    in on the change page as the session gets closer.
+    """
+
+    class Meta:
+        model = Session
+        fields = (
+            "title",
+            "short_name",
+            "description",
+            "start_date",
+            "end_date",
+            "invitation_date",
+            "application_start_date",
+            "application_end_date",
+            "available_projects",
+            "discord_invite_url",
+            "feedback_form_url",
+        )
+
+    def clean(self) -> dict:
+        cleaned_data = super().clean()
+        if title := cleaned_data.get("title"):
+            slug = slugify(title)
+            if Session.objects.filter(slug=slug).exists():
+                self.add_error(
+                    "title", _("A session with a title like this already exists.")
+                )
+            self.instance.slug = slug
+        return cleaned_data
+
+
 class MembershipAcceptanceForm(forms.Form):
     """Form for users to accept or decline their session membership."""
 
@@ -1375,6 +1313,16 @@ class SessionMembershipInlineForm(forms.ModelForm):
     class Meta:
         model = SessionMembership
         fields = "__all__"
+
+    def has_changed(self) -> bool:
+        """Save pre-filled rows on the add session page unless the user is cleared.
+
+        Django skips extra forms that match their initial values, which would
+        drop the default organizer rows when they're left as they are.
+        """
+        if self.instance.pk is None and self.initial:
+            return bool(self["user"].value())
+        return super().has_changed()
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

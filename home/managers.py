@@ -37,6 +37,7 @@ class UserQuestionResponseQuerySet(QuerySet):
 
         from home.models import SessionMembership
 
+        # Volunteer applications are private to superusers.
         return self.filter(
             Exists(
                 SessionMembership.objects.filter(
@@ -44,7 +45,8 @@ class UserQuestionResponseQuerySet(QuerySet):
                     user=user,
                     role=constants.ORGANIZER,
                 )
-            )
+            ),
+            user_survey_response__survey__volunteer_application_survey__isnull=True,
         )
 
 
@@ -316,6 +318,7 @@ class UserSurveyResponseQuerySet(QuerySet):
 
         from home.models import SessionMembership
 
+        # Volunteer applications are private to superusers.
         return self.filter(
             Exists(
                 SessionMembership.objects.filter(
@@ -323,7 +326,8 @@ class UserSurveyResponseQuerySet(QuerySet):
                     user=user,
                     role=constants.ORGANIZER,
                 )
-            )
+            ),
+            survey__volunteer_application_survey__isnull=True,
         )
 
     def for_survey(self, survey):
@@ -638,12 +642,58 @@ class SurveyQuerySet(QuerySet):
 
         from home.models import SessionMembership
 
+        # Volunteer application surveys are private to superusers.
         return self.filter(
             Exists(
                 SessionMembership.objects.filter(
                     session=OuterRef("session"),
                     user=user,
                     role=constants.ORGANIZER,
+                )
+            ),
+            volunteer_application_survey__isnull=True,
+        )
+
+
+class VolunteerRoleApplicationQuerySet(QuerySet):
+    """QuerySet for the roles volunteers applied for."""
+
+    def for_session(self, session) -> VolunteerRoleApplicationQuerySet:
+        """Filter to applications made through the session's volunteer application survey."""
+        return self.filter(
+            response__survey__volunteer_application_survey__session=session
+        )
+
+    def not_selected(self) -> VolunteerRoleApplicationQuerySet:
+        """Exclude applicants who have any membership in the session.
+
+        Someone given a different role than the one they applied for is still
+        taking part in the session, so they aren't treated as rejected.
+        """
+        from home.models import SessionMembership
+
+        return self.exclude(
+            Exists(
+                SessionMembership.objects.filter(
+                    session=OuterRef(
+                        "response__survey__volunteer_application_survey__session"
+                    ),
+                    user=OuterRef("response__user"),
+                )
+            )
+        )
+
+    def rejection_unsent(self) -> VolunteerRoleApplicationQuerySet:
+        return self.filter(rejection_sent_at__isnull=True)
+
+    def with_interviewed(self) -> VolunteerRoleApplicationQuerySet:
+        """Annotate whether the applicant was interviewed for the role, passed or not."""
+        from home.models import Interview
+
+        return self.annotate(
+            interviewed=Exists(
+                Interview.objects.filter(
+                    user=OuterRef("response__user"), role=OuterRef("role")
                 )
             )
         )

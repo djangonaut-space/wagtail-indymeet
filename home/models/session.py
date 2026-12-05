@@ -16,6 +16,8 @@ from home.managers import (
     TeamQuerySet,
 )
 from home.models.base import BaseModel
+from home.models.survey import Survey
+from home.models.volunteer import VolunteerApplicationSurvey
 from home.services.github_stats import Author, TeamScope
 
 
@@ -229,6 +231,34 @@ class Session(models.Model):
             datetime.datetime.max.time(),
             tzinfo=aoe_late_timezone,
         )
+
+    def copy_base_surveys(self) -> list[str]:
+        """Create this session's Djangonaut and volunteer surveys from the base surveys.
+
+        Returns the slugs of base surveys that don't exist, so the caller can
+        report which surveys need to be set up by hand.
+        """
+        missing = []
+        base = Survey.objects.filter(slug=Survey.BASE_APPLICATION_SLUG).first()
+        if base is None:
+            missing.append(Survey.BASE_APPLICATION_SLUG)
+        else:
+            self.application_survey = base.copy(
+                f"{self.title} Application", session=self
+            )
+            self.save(update_fields=["application_survey"])
+
+        base = Survey.objects.filter(
+            slug=Survey.BASE_VOLUNTEER_APPLICATION_SLUG
+        ).first()
+        if base is None:
+            missing.append(Survey.BASE_VOLUNTEER_APPLICATION_SLUG)
+        else:
+            VolunteerApplicationSurvey.objects.create(
+                session=self,
+                survey=base.copy(f"{self.title} Volunteer Application", session=self),
+            )
+        return missing
 
     def is_accepting_applications(self):
         """Determine if the current date is within the application window"""

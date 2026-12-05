@@ -24,6 +24,7 @@ from home.admin import (
 )
 from home.factories import (
     EventFactory,
+    InterviewFactory,
     QuestionFactory,
     SessionFactory,
     SessionMembershipFactory,
@@ -31,6 +32,8 @@ from home.factories import (
     TeamFactory,
     UserQuestionResponseFactory,
     UserSurveyResponseFactory,
+    VolunteerApplicationSurveyFactory,
+    VolunteerRoleApplicationFactory,
     WaitlistFactory,
 )
 from home.models import (
@@ -42,6 +45,7 @@ from home.models import (
     Team,
     UserQuestionResponse,
     UserSurveyResponse,
+    VolunteerRoleApplication,
     Waitlist,
 )
 
@@ -344,7 +348,7 @@ class SurveyAdminPermissionsTests(SessionOrganizerPermissionsTestMixin, TestCase
         request = self._create_mock_request(self.superuser)
         qs = self.model_admin.get_queryset(request)
 
-        self.assertEqual(qs.count(), 3)
+        self.assertEqual(qs.count(), Survey.objects.count())
         self.assertIn(self.organized_survey, qs)
         self.assertIn(self.other_survey, qs)
         self.assertIn(self.null_session_survey, qs)
@@ -553,6 +557,136 @@ class UserQuestionResponseAdminPermissionsTests(
         qs = self.model_admin.get_queryset(request)
 
         self.assertEqual(qs.count(), 0)
+
+
+class VolunteerApplicationPrivacyTests(TestCase):
+    """Volunteer applications and interviews are visible to superusers only,
+    even for the session an organizer runs."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("setup_session_organizers_group", stdout=StringIO())
+        cls.session = SessionFactory.create()
+        cls.organizer = UserFactory.create(is_staff=True)
+        cls.organizer.groups.add(Group.objects.get(name="Session Organizers"))
+        SessionMembershipFactory.create(
+            user=cls.organizer, session=cls.session, role=constants.ORGANIZER
+        )
+        cls.superuser = UserFactory.create(is_staff=True, is_superuser=True)
+        cls.volunteer_survey = SurveyFactory.create(session=cls.session)
+        VolunteerApplicationSurveyFactory.create(
+            session=cls.session, survey=cls.volunteer_survey
+        )
+        cls.volunteer_response = UserSurveyResponseFactory.create(
+            survey=cls.volunteer_survey,
+            user__first_name="Vera",
+            user__last_name="Volunteer",
+        )
+        VolunteerRoleApplicationFactory.create(
+            response=cls.volunteer_response,
+            role=constants.CAPTAIN,
+            preference=VolunteerRoleApplication.Preference.SECOND,
+        )
+        VolunteerRoleApplicationFactory.create(
+            response=cls.volunteer_response,
+            role=constants.NAVIGATOR,
+            preference=VolunteerRoleApplication.Preference.FIRST,
+        )
+        cls.volunteer_answer = UserQuestionResponseFactory.create(
+            question=QuestionFactory.create(survey=cls.volunteer_survey),
+            user_survey_response=cls.volunteer_response,
+        )
+        cls.application_survey = SurveyFactory.create(session=cls.session)
+        cls.application_response = UserSurveyResponseFactory.create(
+            survey=cls.application_survey
+        )
+        cls.interview = InterviewFactory.create()
+
+    def test_organizer_querysets(self):
+        """Organizers keep the session's other surveys but not the volunteer one."""
+        request = RequestFactory().get("/admin/")
+        request.user = self.organizer
+        site = AdminSite()
+
+        surveys = SurveyAdmin(Survey, site).get_queryset(request)
+        responses = UserSurveyResponseAdmin(UserSurveyResponse, site).get_queryset(
+            request
+        )
+        answers = UserQuestionResponseAdmin(UserQuestionResponse, site).get_queryset(
+            request
+        )
+
+        self.assertQuerySetEqual(surveys, [self.application_survey])
+        self.assertQuerySetEqual(responses, [self.application_response])
+        self.assertQuerySetEqual(answers, [])
+
+    def test_organizer_interview_admin(self):
+        self.client.force_login(self.organizer)
+
+        changelist = self.client.get(reverse("admin:home_interview_changelist"))
+        change = self.client.get(
+            reverse("admin:home_interview_change", args=[self.interview.pk])
+        )
+        form_changelist = self.client.get(
+            reverse("admin:home_volunteerapplicationsurvey_changelist")
+        )
+
+        self.assertEqual(changelist.status_code, 403)
+        self.assertEqual(change.status_code, 403)
+        self.assertEqual(form_changelist.status_code, 403)
+
+    def test_organizer_session_list_hides_applicants_link(self):
+        self.client.force_login(self.organizer)
+
+        response = self.client.get(reverse("admin:home_session_changelist"))
+
+        self.assertContains(response, "Form Teams")
+        self.assertNotContains(response, "Volunteer applicants")
+
+    def test_superuser_applicants_link(self):
+        """The session list links to the volunteer survey's responses."""
+        self.client.force_login(self.superuser)
+        href = (
+            reverse("admin:home_usersurveyresponse_changelist")
+            + f"?survey__id__exact={self.volunteer_survey.pk}"
+        )
+
+        session_list = self.client.get(reverse("admin:home_session_changelist"))
+        applicants = self.client.get(href)
+
+        self.assertContains(session_list, f'href="{href}"')
+        self.assertContains(applicants, self.volunteer_response.user.email)
+        self.assertNotContains(applicants, self.application_response.user.email)
+
+    def test_superuser_response_columns(self):
+        """Volunteer roles are listed most preferred first, next to the name."""
+        self.client.force_login(self.superuser)
+
+        response = self.client.get(
+            reverse("admin:home_usersurveyresponse_changelist")
+            + f"?survey__id__exact={self.volunteer_survey.pk}"
+        )
+
+        self.assertContains(response, "Vera Volunteer")
+        self.assertContains(response, "Navigator, Captain")
+
+    def test_organizer_response_columns(self):
+        """Organizers get the name column but not the volunteer roles column."""
+        self.client.force_login(self.organizer)
+
+        response = self.client.get(reverse("admin:home_usersurveyresponse_changelist"))
+
+        self.assertContains(response, "column-user_name")
+        self.assertNotContains(response, "column-volunteer_roles")
+
+    def test_superuser_interview_admin(self):
+        self.client.force_login(self.superuser)
+
+        response = self.client.get(reverse("admin:home_interview_changelist"))
+
+        self.assertContains(
+            response, reverse("admin:home_interview_change", args=[self.interview.pk])
+        )
 
 
 class OrganizerEventAdminViewTests(TestCase):

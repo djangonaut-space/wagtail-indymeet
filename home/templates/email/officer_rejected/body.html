@@ -1,0 +1,30 @@
+{% extends "email/base.html" %}
+
+{% block preheader %}{{ role }} Application Decision{% endblock preheader %}
+
+{% block before_cta %}
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    We really appreciate the time you’ve spent applying to volunteer! ❤️
+  </p>
+
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    Unfortunately because we have a limited capacity, we are unable to accept everyone, and at this time we’re moving forward with other people as {{ role|lower }}s for the upcoming session.
+  </p>
+
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    And despite not being selected for this session we would like to keep your information on file for future sessions, in the case that a good team fit arises.
+  </p>
+
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0; margin-bottom: 16px;">
+    If you have ideas on how to integrate with Djangonaut Space in the future that goes beyond the {{ role }} role, please let us know. We’d love to support others who are working to contribute back to our community! 🚀
+  </p>
+{% endblock before_cta %}
+
+{% block cta_button %}{% endblock cta_button %}
+
+{% block after_cta %}
+  <p style="font-family: Helvetica, sans-serif; font-size: 16px; font-weight: normal; margin: 0;">
+    Sincerely,<br>
+    Djangonaut Space Organizers
+  </p>
+{% endblock after_cta %}

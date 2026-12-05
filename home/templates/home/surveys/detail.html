@@ -13,9 +13,9 @@
         </nav>
 
         <h1 class="text-center text-5xl">{{ survey.name }}</h1>
-        <p class="max-w-md mx-auto mt-4 text-center text-gray-500">
+        <div class="mt-6 space-y-4 text-gray-700">
             {{ survey.description|linebreaks|urlize }}
-        </p>
+        </div>
 
         <div class="mt-8 mb-4 flex gap-4">
             {% if is_editable %}

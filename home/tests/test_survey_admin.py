@@ -83,7 +83,7 @@ class SurveyAdminCopyTest(TestCase):
         queryset = Survey.objects.filter(pk=self.survey.pk)
         self.admin.copy_survey(request, queryset)
 
-        copied = Survey.objects.exclude(pk=self.survey.pk).first()
+        copied = Survey.objects.get(name__startswith="Test Survey (Copied")
 
         self.assertEqual(
             copied.name, f"Test Survey (Copied - {timezone.now().date().isoformat()})"
@@ -94,7 +94,9 @@ class SurveyAdminCopyTest(TestCase):
             list(copied.questions.values_list("label", flat=True)),
             ["Email question", "Rating question"],
         )
-        self.assertEqual(Question.objects.all().count(), 4)
+        self.assertEqual(
+            Question.objects.filter(survey__in=[self.survey, copied]).count(), 4
+        )
 
 
 class SurveyCSVExportTest(TestCase):
@@ -252,6 +254,19 @@ class SurveyCSVExportTest(TestCase):
         self.assertIn("text/csv", response["Content-Type"])
         self.assertIn(
             f"survey_{self.survey.slug}_responses.csv", response["Content-Disposition"]
+        )
+
+    def test_export_csv_view_single_scorer(self):
+        """The single scorer button downloads the anonymized CSV."""
+        url = reverse("admin:survey_export_csv", args=[self.survey.id])
+        response = self.client.post(
+            url, {"scorer_names": "", "generate_scorer_csv": "Generate"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            f"survey_{self.survey.slug}_single_scorer.csv",
+            response["Content-Disposition"],
         )
 
 
