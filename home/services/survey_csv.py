@@ -5,15 +5,20 @@ scores back with ``SurveyCSVImportForm``, which matches rows by "Response ID".
 """
 
 import csv
+from collections import Counter
 from typing import Any
 
+from django.db.models import Prefetch
 from django.http import HttpResponse
 
 from home.models import (
+    Interview,
     ProjectPreference,
+    SessionMembership,
     Survey,
     TypeField,
     UserSurveyResponse,
+    VolunteerRoleApplication,
 )
 
 
@@ -141,4 +146,78 @@ def single_scorer_csv(survey: Survey) -> HttpResponse:
         for question in questions:
             row.extend([answers.get(question.id, ""), ""])
         writer.writerow([*row, *projects.row(survey_response.user_id)])
+    return response
+
+
+def _interview_result(interview: Interview | None) -> str:
+    if interview is None:
+        return ""
+    return "Passed" if interview.passed else "Not passed"
+
+
+def volunteer_applications_csv(survey: Survey) -> HttpResponse:
+    """CSV of the applications to a volunteer survey, for selecting volunteers in a spreadsheet."""
+    session = survey.volunteer_application_survey.session
+    roles = VolunteerRoleApplication.ROLES
+    questions = list(survey.questions.order_by("ordering"))
+    responses = (
+        UserSurveyResponse.objects.filter(survey=survey)
+        .select_related("user")
+        .prefetch_related(
+            "userquestionresponse_set",
+            "volunteer_role_applications",
+            "user__interviews",
+            Prefetch(
+                "user__session_memberships",
+                # The session being applied for is excluded so the columns
+                # show past experience rather than the selection outcome.
+                queryset=SessionMembership.objects.filter(
+                    role__in=[role for role, _ in roles]
+                ).exclude(session=session),
+                to_attr="volunteer_memberships",
+            ),
+        )
+        .order_by("id")
+    )
+    role_labels = dict(roles)
+
+    response, writer = csv_response(f"volunteer_applications_{session.slug}.csv")
+    writer.writerow(
+        [
+            "Response ID",
+            "Name",
+            "Email",
+            "Submitted at",
+            *(label for _, label in VolunteerRoleApplication.Preference.choices),
+            *(f"{label} interview" for _, label in roles),
+            *(f"Volunteered as {label}" for _, label in roles),
+            *(question.label for question in questions),
+        ]
+    )
+    for survey_response in responses:
+        user = survey_response.user
+        preferences = {
+            application.preference: role_labels[application.role]
+            for application in survey_response.volunteer_role_applications.all()
+        }
+        interviews = {interview.role: interview for interview in user.interviews.all()}
+        sessions_by_role = Counter(
+            membership.role for membership in user.volunteer_memberships
+        )
+        answers = answers_by_question(survey_response)
+        writer.writerow(
+            [
+                survey_response.id,
+                user.get_full_name(),
+                user.email,
+                survey_response.created_at.isoformat(),
+                *(
+                    preferences.get(preference, "")
+                    for preference in VolunteerRoleApplication.Preference.values
+                ),
+                *(_interview_result(interviews.get(role)) for role, _ in roles),
+                *(sessions_by_role[role] for role, _ in roles),
+                *(answers.get(question.id, "") for question in questions),
+            ]
+        )
     return response
