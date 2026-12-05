@@ -6,6 +6,7 @@ from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import (
     Count,
@@ -36,6 +37,7 @@ from home import constants
 from home.integrations.discord.service import resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
 from home.services.github_stats import GitHubStatsCollector
+from home.services.survey_csv import volunteer_applications_csv
 from home.tasks.event_notifications import queue_calendar_invite_batches
 from home.tasks.tutorial_evaluations import (
     evaluate_tutorial_submission_now,
@@ -1521,7 +1523,19 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     ]
     list_filter = ["session", "editable", "deletable", "created_at"]
     search_fields = ["name", "description", "session__title"]
-    actions = ["copy_survey", "export_to_csv_with_scorers", "import_from_csv"]
+    actions = [
+        "copy_survey",
+        "export_to_csv_with_scorers",
+        "import_from_csv",
+        "export_volunteer_applications",
+    ]
+
+    def get_actions(self, request: HttpRequest) -> dict:
+        """Volunteer applications are only visible to superusers."""
+        actions = super().get_actions(request)
+        if not request.user.is_superuser:
+            actions.pop("export_volunteer_applications", None)
+        return actions
 
     def get_queryset(self, request):
         return (
@@ -1643,6 +1657,26 @@ class SurveyAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         survey = queryset.first()
         url = reverse("admin:survey_import_csv", args=[survey.id])
         return redirect(url)
+
+    @admin.action(description="Export volunteer applications to CSV")
+    def export_volunteer_applications(
+        self, request: HttpRequest, queryset: QuerySet
+    ) -> HttpResponse | None:
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        surveys = list(
+            queryset.filter(volunteer_application_survey__isnull=False).select_related(
+                "volunteer_application_survey__session"
+            )
+        )
+        if len(surveys) != 1:
+            self.message_user(
+                request,
+                "Please select exactly one volunteer application survey to export.",
+                messages.ERROR,
+            )
+            return None
+        return volunteer_applications_csv(surveys[0])
 
     @admin.action(description="Copy selected surveys (with all questions)")
     def copy_survey(self, request, queryset):
