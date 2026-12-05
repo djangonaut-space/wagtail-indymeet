@@ -239,7 +239,6 @@ class UserProfile(models.Model):
     bio = models.TextField(blank=True, null=True)
     bio_image = models.ImageField(blank=True, null=True)
     accepted_coc = models.BooleanField(default=False)
-    email_confirmed = models.BooleanField(default=False)
     receiving_newsletter = models.BooleanField(default=False)
     github_username = models.CharField(
         max_length=39,
@@ -293,6 +292,11 @@ class UserProfile(models.Model):
 
     def __str__(self):
         return self.user.username
+
+    @property
+    def email_confirmed(self) -> bool:
+        """Whether the user's email address is verified, which allauth tracks."""
+        return self.user.emailaddress_set.filter(primary=True, verified=True).exists()
 
     def make_token(self):
         return TimestampSigner().sign(self.user.id)

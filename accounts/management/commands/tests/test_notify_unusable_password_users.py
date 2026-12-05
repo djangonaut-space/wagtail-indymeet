@@ -1,3 +1,4 @@
+import re
 from io import StringIO
 
 import pytest
@@ -14,7 +15,7 @@ class TestNotifyUnusablePasswordUsersCommand:
         settings.ENVIRONMENT = "production"
         return settings
 
-    def test_sends_expected_email_to_unusable_password_user(self):
+    def test_sends_expected_email_to_unusable_password_user(self, client):
         user = UserFactory.create(is_active=True)
         user.set_unusable_password()
         user.save()
@@ -25,8 +26,10 @@ class TestNotifyUnusablePasswordUsersCommand:
         email = mail.outbox[0]
         assert email.to == [user.email]
         assert email.subject == "A Djangonaut Space account has been created for you"
-        assert "/accounts/reset/" in email.body
         assert "delete" in email.body
+        reset_path = re.search(r"/accounts/password/reset/key/[^\s/]+/", email.body)[0]
+        response = client.get(reset_path, follow=True)
+        assert response.context["form"].user == user
 
     def test_skips_users_with_usable_passwords(self):
         user = UserFactory.create(is_active=True)

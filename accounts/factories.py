@@ -1,4 +1,5 @@
 import factory
+from allauth.account.models import EmailAddress
 from django.conf import settings
 from django.db.models.signals import post_save
 
@@ -30,6 +31,24 @@ class UserFactory(factory.django.DjangoModelFactory):
     last_name = "Doe"
     email = factory.LazyAttribute(lambda obj: f"{obj.username}@example.com")
     profile = factory.RelatedFactory(ProfileFactory, factory_related_name="user")
+
+    @factory.post_generation
+    def email_confirmed(self, create: bool, extracted: bool | None, **kwargs) -> None:
+        """Pass ``email_confirmed=True`` for a user who has confirmed their email."""
+        if create and extracted:
+            EmailAddressFactory.create(user=self)
+
+
+class EmailAddressFactory(factory.django.DjangoModelFactory):
+    """A user's email address as allauth records it, confirmed by default."""
+
+    class Meta:
+        model = EmailAddress
+
+    user = factory.SubFactory(UserFactory)
+    email = factory.LazyAttribute(lambda obj: obj.user.email.lower())
+    verified = True
+    primary = True
 
 
 class UserAvailabilityFactory(factory.django.DjangoModelFactory):

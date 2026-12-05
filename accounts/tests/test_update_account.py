@@ -22,7 +22,8 @@ class UpdateEmailSubscriptionViewTests(TestCase):
     def test_redirect_when_unauthenticated(self):
         response = self.client.get(self.update_email_subscription_url)
         self.assertRedirects(
-            response, f"{reverse('login')}?next={self.update_email_subscription_url}"
+            response,
+            f"{reverse('account_login')}?next={self.update_email_subscription_url}",
         )
 
     def test_get_update_email_subscription_url(self):
@@ -61,25 +62,21 @@ class UpdateEmailSubscriptionViewTests(TestCase):
         UserFactory.create(username="newusername", email="new@email.com")
         cls.update_account_url = reverse("update_user")
 
-    def test_cant_reuse_email(self):
+    def test_email_is_changed_on_its_own_page(self):
         self.client.force_login(self.user)
-        response = self.client.post(
+        response = self.client.get(self.update_account_url)
+        self.assertNotIn("email", response.context["form"].fields)
+        self.client.post(
             self.update_account_url,
             data={
-                "username": "janedoe",
-                "email": "new@email.com",
+                "username": self.user.username,
+                "email": "other@email.com",
                 "first_name": "Jane",
                 "last_name": "Doe",
-                "password1": "secretpassword123",
-                "password2": "secretpassword123",
-                "receive_newsletter": True,
             },
-            follow=True,
         )
-        self.assertContains(
-            response,
-            "This email has already been used. Please reset your password.",
-        )
+        self.user.refresh_from_db()
+        self.assertNotEqual(self.user.email, "other@email.com")
 
     def test_update_interested_in(self):
         self.client.force_login(self.user)

@@ -91,10 +91,10 @@ This is used directly by Wagtail. Don't delete it.
             {% if not user.is_authenticated %}
               <div>
                 <a class="button-secondary text-white font-bold hover:bg-ds-purple hover:text-white focus-visible:ring-2 focus-visible:ring-ds-purple"
-                   href="{% url 'login' %}">Login</a>
+                   href="{% url 'account_login' %}">Login</a>
 
                 <a class="button-secondary text-white font-bold hover:bg-ds-purple hover:text-white focus-visible:ring-2 focus-visible:ring-ds-purple"
-                   href="{% url 'signup' %}">Sign up</a>
+                   href="{% url 'account_signup' %}">Sign up</a>
               </div>
             {% else %}
               <div class="relative hidden md:block" x-data="{ showDropdown: false }">
@@ -129,11 +129,11 @@ This is used directly by Wagtail. Don't delete it.
                        class="block px-4 py-2  no-underline text-sm text-gray-700 hover:bg-ds-purple hover:text-white transition-colors">
                       {% trans "Profile" %}
                     </a>
-                    <a href="{% url 'password_change' %}"
+                    <a href="{% url 'account_change_password' %}"
                        class="block px-4 py-2  no-underline text-sm text-gray-700 hover:bg-ds-purple hover:text-white transition-colors">
                       {% trans "Update password" %}
                     </a>
-                    <form action="{% url 'logout' %}" method="post" class="block">
+                    <form action="{% url 'account_logout' %}" method="post" class="block">
                       {% csrf_token %}
                       <button type="submit"
                               class="w-full h-full no-underline text-sm text-gray-700 hover:bg-ds-purple hover:text-white transition-colors cursor-pointer text-left px-4 py-2">
@@ -190,10 +190,10 @@ This is used directly by Wagtail. Don't delete it.
 
         {% if not user.is_authenticated %}
           <a class="button-secondary text-white font-bold hover:bg-ds-purple hover:text-white focus-visible:ring-2"
-             href="{% url "login" %}">Login</a>
+             href="{% url "account_login" %}">Login</a>
 
           <a class="bg-white text-[#202020] text-center py-3 rounded-xl font-bold hover:bg-ds-purple no-underline hover:text-white focus-visible:ring-2"
-             href="{% url "signup" %}">Sign up</a>
+             href="{% url "account_signup" %}">Sign up</a>
         {% else %}
           <span role="separator" class="my-1 border-t border-gray-500"></span>
           <a href="{% url 'user_sessions' %}"
@@ -210,11 +210,11 @@ This is used directly by Wagtail. Don't delete it.
              class="button-secondary text-gray-200 font-bold hover:bg-ds-purple hover:text-white focus-visible:ring-2">
             {% trans "Profile" %}
           </a>
-          <a href="{% url 'password_change' %}"
+          <a href="{% url 'account_change_password' %}"
              class="button-secondary text-gray-200 font-bold hover:bg-ds-purple hover:text-white focus-visible:ring-2">
             {% trans "Update password" %}
           </a>
-          <form action="{% url 'logout' %}" method="post" class="flex flex-col">
+          <form action="{% url 'account_logout' %}" method="post" class="flex flex-col">
             {% csrf_token %}
             <button type="submit"
                     class="button-secondary text-gray-200 font-bold hover:bg-ds-purple hover:text-white focus-visible:ring-2">

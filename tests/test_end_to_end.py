@@ -21,7 +21,11 @@ from django.urls import reverse
 from playwright.sync_api import expect, BrowserContext
 from playwright.sync_api import Page
 
-from accounts.factories import UserFactory, UserAvailabilityFactory
+from accounts.factories import (
+    EmailAddressFactory,
+    UserAvailabilityFactory,
+    UserFactory,
+)
 from accounts.models import CustomUser
 from home import constants
 from home.factories import (
@@ -388,8 +392,7 @@ class TestAvailabilityPage:
             password="testpass123",
         )
         # Confirm email so user can access the page
-        user.profile.email_confirmed = True
-        user.profile.save()
+        EmailAddressFactory.create(user=user)
         return user
 
     @pytest.fixture
@@ -433,7 +436,7 @@ class TestAvailabilityPage:
         8. Mobile — tap to select, save, and confirm persistence after reload
         """
         # Login with the authenticated user
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.get_by_label("Username").fill("availabilitytest")
         page.get_by_label("Password").fill("testpass123")
         page.get_by_role("button", name="Login").click()
@@ -595,7 +598,7 @@ class TestAvailabilityPage:
         expect(monday_10am).not_to_have_class(re.compile(r".*\bselected\b.*"))
 
         # Step 7: Mobile — tap to select and deselect
-        mobile_page.goto(reverse("login"))
+        mobile_page.goto(reverse("account_login"))
         mobile_page.get_by_label("Username").fill("availabilitytest")
         mobile_page.get_by_label("Password").fill("testpass123")
         mobile_page.get_by_role("button", name="Login").click()
@@ -738,9 +741,9 @@ class TestTeamFormation:
         admin.save()
         page.goto("/django-admin/")
         # Fill login form using accessible role-based selectors
-        page.get_by_role("textbox", name="username").fill("admin")
-        page.get_by_role("textbox", name="password").fill("adminpass123")
-        page.get_by_role("button", name="Log in").click()
+        page.get_by_label("Username").fill("admin")
+        page.get_by_label("Password").fill("adminpass123")
+        page.get_by_role("button", name="Login").click()
 
         # Wait for navigation after login
         page.wait_for_load_state("networkidle")
@@ -986,7 +989,7 @@ class TestCompareAvailability:
         }
 
     def login_as_organizer(self, page: Page, organizer: CustomUser):
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.get_by_label("Username").fill(organizer.username)
         page.get_by_label("Password").fill("testpass123")
         page.get_by_role("button", name="Login").click()
@@ -1304,7 +1307,7 @@ class TestVolunteerSurveyInterviewSkip:
             email="navigatorpassed@example.com",
             password="testpass123",
         )
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.interested_in = [constants.NAVIGATOR]
         user.profile.save()
         InterviewFactory.create(user=user, role=constants.NAVIGATOR)
@@ -1313,7 +1316,7 @@ class TestVolunteerSurveyInterviewSkip:
     def test_questions_follow_selected_roles(
         self, page: Page, volunteer_survey: Survey, navigator_passed: CustomUser
     ):
-        page.goto(reverse("login"))
+        page.goto(reverse("account_login"))
         page.get_by_label("Username").fill(navigator_passed.username)
         page.get_by_label("Password").fill("testpass123")
         page.get_by_role("button", name="Login").click()

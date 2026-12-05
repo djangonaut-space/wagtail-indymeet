@@ -15,7 +15,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from accounts.factories import UserFactory
+from accounts.factories import EmailAddressFactory, UserFactory
 from home import constants
 from home.admin import SurveyAdmin
 from home.factories import (
@@ -247,8 +247,7 @@ class VolunteerRolePreferenceTests(TestCase):
         self.assertTrue(all(option["selected"] for option in none_cells[1:]))
 
     def test_page_renders_one_roles_question(self):
-        self.user.profile.email_confirmed = True
-        self.user.profile.save()
+        EmailAddressFactory.create(user=self.user)
         self.client.force_login(self.user)
 
         response = self.client.get(
@@ -284,7 +283,7 @@ class InterviewedSkipTests(TestCase):
         cls.commitment_field = f"field_survey_{cls.commitment.pk}"
         cls.navigator_passed = UserFactory.create(
             profile__interested_in=[constants.NAVIGATOR],
-            profile__email_confirmed=True,
+            email_confirmed=True,
         )
         InterviewFactory.create(user=cls.navigator_passed, role=constants.NAVIGATOR)
 

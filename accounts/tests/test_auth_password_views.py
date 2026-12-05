@@ -1,74 +1,152 @@
+"""Tests for changing and resetting a password, which django-allauth handles."""
+
+import re
+
+from django.contrib.auth import SESSION_KEY
 from django.core import mail
-from django.test import Client
+from django.test import override_settings
 from django.test import TestCase
 from django.urls import reverse
 
-from home.factories import UserFactory
+from accounts.tests.two_factor_helpers import create_user
+from accounts.tests.two_factor_helpers import PASSWORD
+
+NEW_PASSWORD = "a-brand-new-passphrase"
 
 
-class AuthViewTests(TestCase):
-    """As we have only overridden the templates, these tests will check the views
-    render without error with our templates but no other functionality will be tested.
-    """
-
-    @classmethod
-    def setUpTestData(cls):
-        cls.user = UserFactory.create()
-
+@override_settings(ENVIRONMENT="production")
+class PasswordChangeTests(TestCase):
     def setUp(self):
-        self.client = Client()
-
-    def test_password_change_form(self):
+        self.user = create_user()
         self.client.force_login(self.user)
-        response = self.client.get(reverse("password_change"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Djangonaut Space")
-        self.assertContains(response, "Update password")
+        self.url = reverse("account_change_password")
 
-    def test_password_change_done(self):
-        self.client.force_login(self.user)
-        response = self.client.get(reverse("password_change_done"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Djangonaut Space")
-        self.assertContains(response, "Your password has been updated successfully!")
+    def test_page_uses_the_site_layout(self):
+        response = self.client.get(self.url)
 
-    def test_password_reset_form(self):
-        response = self.client.get(reverse("password_reset"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Djangonaut Space")
-        self.assertContains(response, "Forgotten your password?")
+        self.assertTemplateUsed(response, "base.html")
+        self.assertContains(response, "Change Password")
 
-    def test_password_reset_confirm(self):
+    def test_password_can_be_changed(self):
         response = self.client.post(
-            reverse("password_reset"), {"email": self.user.email}
+            self.url,
+            {
+                "oldpassword": PASSWORD,
+                "password1": NEW_PASSWORD,
+                "password2": NEW_PASSWORD,
+            },
         )
-        self.assertEqual(response.status_code, 302)
+
+        self.assertRedirects(response, reverse("profile"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(NEW_PASSWORD))
+        self.assertEqual(self.client.session[SESSION_KEY], str(self.user.pk))
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+        self.assertIn("Password Changed", mail.outbox[0].subject)
+
+    def test_current_password_is_required(self):
+        response = self.client.post(
+            self.url,
+            {
+                "oldpassword": "wrong",
+                "password1": NEW_PASSWORD,
+                "password2": NEW_PASSWORD,
+            },
+        )
+
+        self.assertContains(response, "Please type your current password.")
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(PASSWORD))
+
+
+@override_settings(ENVIRONMENT="production")
+class PasswordResetTests(TestCase):
+    def setUp(self):
+        self.user = create_user(first_name="Astro", last_name="Naut")
+        self.url = reverse("account_reset_password")
+
+    def request_reset(self, email: str) -> str:
+        """Ask for a reset email; return the path of the link in it."""
+        response = self.client.post(self.url, {"email": email})
+        self.assertRedirects(response, reverse("account_reset_password_done"))
+        return re.search(
+            r"http://testserver(\S+/password/reset/key/\S+)", mail.outbox[-1].body
+        )[1]
+
+    def test_pages_use_the_site_layout(self):
+        for name in (
+            "account_reset_password",
+            "account_reset_password_done",
+            "account_reset_password_from_key_done",
+        ):
+            with self.subTest(name=name):
+                response = self.client.get(reverse(name))
+
+                self.assertTemplateUsed(response, "base.html")
+                self.assertContains(response, "Djangonaut Space")
+
+    def test_reset_email_is_sent_to_the_user(self):
+        self.request_reset(self.user.email)
+
         self.assertEqual(len(mail.outbox), 1)
-        token = response.context[0]["token"]
-        uid = response.context[0]["uid"]
-        reset_confirm_url = reverse(
-            "password_reset_confirm", kwargs={"token": token, "uidb64": uid}
-        )
-        response = self.client.get(reset_confirm_url, follow=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Djangonaut Space")
-        self.assertContains(response, "Reset password")
-        self.assertContains(response, "Change password")
+        message = mail.outbox[0]
+        self.assertEqual(message.to, [self.user.email])
+        self.assertIn("Reset your password - Djangonaut Space", message.subject)
+        html = message.alternatives[0].content
+        self.assertIn("Hi Astro Naut", html)
+        self.assertIn("Your username, in case you’ve forgotten: astronaut", html)
+        self.assertIn("/accounts/password/reset/key/", html)
 
-    def test_password_reset_done(self):
-        response = self.client.get(reverse("password_reset_done"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Djangonaut Space")
-        self.assertContains(
-            response,
-            "emailed you instructions for setting your password, if an account exists "
-            "with the email you entered. You should receive them shortly.",
+    def test_link_sets_a_new_password_without_logging_in(self):
+        path = self.request_reset(self.user.email)
+
+        response = self.client.get(path, follow=True)
+
+        self.assertTemplateUsed(response, "base.html")
+        self.assertContains(response, "Change Password")
+
+        response = self.client.post(
+            response.request["PATH_INFO"],
+            {"password1": NEW_PASSWORD, "password2": NEW_PASSWORD},
         )
 
-    def test_password_reset_complete(self):
-        response = self.client.get(reverse("password_reset_complete"))
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Djangonaut Space")
-        self.assertContains(
-            response, "Your password has been set. You may go ahead and log in now."
+        self.assertRedirects(response, reverse("account_reset_password_from_key_done"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(NEW_PASSWORD))
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_used_link_no_longer_works(self):
+        path = self.request_reset(self.user.email)
+        form_path = self.client.get(path, follow=True).request["PATH_INFO"]
+        self.client.post(
+            form_path, {"password1": NEW_PASSWORD, "password2": NEW_PASSWORD}
         )
+
+        response = self.client.get(path)
+
+        self.assertContains(response, "The password reset link was invalid")
+
+    def test_user_without_a_password_can_set_one(self):
+        """As someone who signed up with GitHub would."""
+        self.user.set_unusable_password()
+        self.user.save()
+
+        path = self.request_reset("ASTRONAUT@example.com")
+        form_path = self.client.get(path, follow=True).request["PATH_INFO"]
+        self.client.post(
+            form_path, {"password1": NEW_PASSWORD, "password2": NEW_PASSWORD}
+        )
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(NEW_PASSWORD))
+
+    def test_inactive_user_gets_no_reset_email(self):
+        self.user.is_active = False
+        self.user.save()
+
+        response = self.client.post(self.url, {"email": self.user.email})
+
+        self.assertContains(
+            response, "The email address is not assigned to any user account."
+        )
+        self.assertEqual(mail.outbox, [])

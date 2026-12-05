@@ -119,7 +119,7 @@ class PrivateEventAccessTests(TestCase):
         response = self.client.get(url)
         self.assertRedirects(
             response,
-            f"{reverse('login')}?next={url}",
+            f"{reverse('account_login')}?next={url}",
             fetch_redirect_response=False,
         )
 
@@ -169,7 +169,7 @@ class CommunityEventDetailTests(TestCase):
         response = self.client.get(url)
         self.assertRedirects(
             response,
-            f"{reverse('login')}?next={url}",
+            f"{reverse('account_login')}?next={url}",
             fetch_redirect_response=False,
         )
 
@@ -215,7 +215,7 @@ class CommunityEventDetailTests(TestCase):
         response = self.client.get(url)
         self.assertRedirects(
             response,
-            f"{reverse('login')}?next={url}",
+            f"{reverse('account_login')}?next={url}",
             fetch_redirect_response=False,
         )
 

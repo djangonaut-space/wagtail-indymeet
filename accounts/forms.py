@@ -1,12 +1,17 @@
 from zoneinfo import available_timezones
 
+from allauth.account.adapter import get_adapter
+from allauth.account.forms import SignupForm as AllauthSignupForm
+from allauth.socialaccount.forms import SignupForm as SocialSignupForm
 from django import forms
-from django.contrib.auth.forms import UserCreationForm
+from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.http import HttpRequest
 from django.utils.translation import gettext_lazy as _
 from django_recaptcha.fields import ReCaptchaField
 from django_recaptcha.widgets import ReCaptchaV2Checkbox
 from home import constants
+from home.utils import get_client_ip
 
 from .models import CustomUser
 from .models import UserAvailability
@@ -22,7 +27,7 @@ INTERESTED_IN_FIELDS = (
 TIMEZONE_CHOICES = tuple((tz, tz) for tz in sorted(available_timezones()))
 
 
-class BaseCustomUserForm(forms.ModelForm):
+class BaseCustomUserForm(forms.Form):
     receive_newsletter = forms.BooleanField(
         required=False,
         help_text="Optional: Please check this to opt-in for receiving "
@@ -62,8 +67,16 @@ class BaseCustomUserForm(forms.ModelForm):
         return cleaned_data
 
 
-class CustomUserCreationForm(BaseCustomUserForm, UserCreationForm):
-    captcha = ReCaptchaField(widget=ReCaptchaV2Checkbox())
+class BaseSignupForm(BaseCustomUserForm):
+    """
+    What signing up asks for on top of allauth's own fields.
+
+    Shared by the regular and GitHub signup forms, so neither can create an
+    account without accepting the Code of Conduct.
+    """
+
+    first_name = forms.CharField(max_length=150, required=False)
+    last_name = forms.CharField(max_length=150, required=False)
     email_consent = forms.BooleanField(
         help_text="Required: Please check this to consent to receiving "
         "administrative emails like: email verification, password reset etc.",
@@ -78,65 +91,83 @@ class CustomUserCreationForm(BaseCustomUserForm, UserCreationForm):
         "</a>",
     )
 
-    def clean_email(self):
-        """Reject emails that differ only in case."""
-        email = self.cleaned_data.get("email")
-        if email and self._meta.model.objects.filter(email__iexact=email).exists():
-            self._update_errors(
-                ValidationError(
-                    {
-                        "email": _(
-                            "This email has already been used. Please reset your password."
-                        )
-                    }
-                )
-            )
-        else:
-            return email
+    field_order = [
+        "username",
+        "email",
+        "first_name",
+        "last_name",
+        "password1",
+        "password2",
+        "email_consent",
+        "accepted_coc",
+        "receive_newsletter",
+        "interested_in_djangonaut",
+        "interested_in_captain",
+        "interested_in_navigator",
+        "interested_in_organizer",
+        "captcha",
+    ]
 
+    def custom_signup(self, request: HttpRequest, user: CustomUser) -> None:
+        profile = user.profile
+        profile.accepted_coc = self.cleaned_data["accepted_coc"]
+        profile.receiving_newsletter = self.cleaned_data["receive_newsletter"]
+        profile.interested_in = self.cleaned_data["interested_in"]
+        profile.save()
+
+
+class SignupForm(BaseSignupForm, AllauthSignupForm):
+    captcha = ReCaptchaField(widget=ReCaptchaV2Checkbox())
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # The placeholder key that CI and a fresh local setup use can't be solved.
+        if settings.LOAD_TESTING or settings.RECAPTCHA_PUBLIC_KEY == "dummy_value":
+            del self.fields["captcha"]
+
+    def custom_signup(self, request: HttpRequest, user: CustomUser) -> None:
+        super().custom_signup(request, user)
+        if settings.LOAD_TESTING:
+            # Load test users have no inbox to confirm their email from.
+            get_adapter(request).stash_verified_email(request, user.email)
+
+
+class GitHubSignupForm(BaseSignupForm, SocialSignupForm):
+    """
+    Finish creating an account for someone signing in with GitHub for the first time.
+
+    The email GitHub supplies can't be edited here. allauth keeps a
+    GitHub-verified address over a typed one, so an edit would be silently
+    dropped; the profile page is where to change it afterwards.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        if self.initial.get("email"):
+            self.fields["email"].disabled = True
+            self.fields["email"].help_text = _(
+                "From your GitHub account. You can change it on your profile "
+                "after signing up."
+            )
+
+    def custom_signup(self, request: HttpRequest, user: CustomUser) -> None:
+        profile = user.profile
+        profile.github_username = self.sociallogin.account.extra_data.get("login", "")
+        # An email GitHub has verified needs no confirming, so this is where
+        # the user gets subscribed to the newsletter.
+        profile._buttondown_ip_address = get_client_ip(request)
+        super().custom_signup(request, user)
+
+
+class CustomUserChangeForm(BaseCustomUserForm, forms.ModelForm):
     class Meta:
         model = CustomUser
         fields = (
             "username",
-            "email",
-            "first_name",
-            "last_name",
-            "password1",
-            "password2",
-            "email_consent",
-            "accepted_coc",
-            "receive_newsletter",
-        )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["email"].required = True
-
-
-class CustomUserChangeForm(BaseCustomUserForm):
-    class Meta(BaseCustomUserForm):
-        model = CustomUser
-        fields = (
-            "username",
-            "email",
             "first_name",
             "last_name",
             "receive_newsletter",
         )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["email"].required = True
-        user = kwargs["instance"]
-        if user.profile.email_confirmed:
-            help_text = (
-                "<p class='text-amber-600'>If you update your email"
-                " you will need to reconfirm your email address.</p>"
-            )
-            self.fields["email"].help_text = help_text
-        else:
-            help_text = "<p class='text-amber-600'>You have not confirmed your email address.</p>"
-            self.fields["email"].help_text = help_text
 
     def clean_username(self):
         """Reject usernames that differ only in case."""
@@ -158,27 +189,6 @@ class CustomUserChangeForm(BaseCustomUserForm):
             )
         else:
             return username
-
-    def clean_email(self):
-        """Reject emails that differ only in case."""
-        email = self.cleaned_data.get("email")
-        if (
-            email
-            and self._meta.model.objects.exclude(id=self.instance.id)
-            .filter(email__iexact=email)
-            .exists()
-        ):
-            self._update_errors(
-                ValidationError(
-                    {
-                        "email": _(
-                            "This email has already been used. Please reset your password."
-                        )
-                    }
-                )
-            )
-        else:
-            return email
 
 
 class EmailSubscriptionsChangeForm(forms.ModelForm):
@@ -273,6 +283,9 @@ class DeleteAccountForm(forms.Form):
         """Initialize form with user instance for validation."""
         super().__init__(*args, **kwargs)
         self.user = user
+        if user and not user.has_usable_password():
+            # Someone who signed in with GitHub has no password to confirm with.
+            del self.fields["password"]
 
     def clean_password(self):
         """Validate password against user's actual password."""

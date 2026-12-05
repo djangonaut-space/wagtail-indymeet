@@ -18,7 +18,9 @@ class ProfileViewTests(TestCase):
 
     def test_redirect_when_unauthenticated(self):
         response = self.client.get(self.profile_url, follow=True)
-        self.assertRedirects(response, f"{reverse('login')}?next={self.profile_url}")
+        self.assertRedirects(
+            response, f"{reverse('account_login')}?next={self.profile_url}"
+        )
 
     def test_profile(self):
         self.client.force_login(self.user)
@@ -37,7 +39,6 @@ class ProfileViewTests(TestCase):
         self.assertContains(response, "test")
         self.assertContains(response, "Jane")
         self.assertContains(response, "Doe")
-        self.assertContains(response, "You have not confirmed your email address.")
 
     def test_update_profile(self):
         self.client.force_login(self.user)
@@ -45,7 +46,6 @@ class ProfileViewTests(TestCase):
             self.update_profile_url,
             data={
                 "username": "janedoe",
-                "email": "jane@newemail.com",
                 "first_name": "Jane",
                 "last_name": "Doe",
                 "receive_newsletter": True,

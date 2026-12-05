@@ -6,7 +6,7 @@ import responses as rsps
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from accounts.factories import UserFactory
+from accounts.factories import EmailAddressFactory, UserFactory
 from accounts.models import ButtondownAccount
 from home.factories import SessionMembershipFactory
 
@@ -36,7 +36,7 @@ class ButtondownSignalTests(TestCase):
             json={"id": "bd-uuid-signal"},
         )
 
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.bio = "updated"
         with self.captureOnCommitCallbacks(execute=True):
             user.profile.save()
@@ -56,7 +56,7 @@ class ButtondownSignalTests(TestCase):
             status=201,
         )
 
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.bio = "updated"
         with self.captureOnCommitCallbacks(execute=True):
             user.profile.save()
@@ -75,7 +75,7 @@ class ButtondownSignalTests(TestCase):
             status=201,
         )
 
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.receiving_newsletter = True
         with self.captureOnCommitCallbacks(execute=True):
             user.profile.save()
@@ -94,7 +94,7 @@ class ButtondownSignalTests(TestCase):
             status=201,
         )
 
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile._buttondown_ip_address = "203.0.113.5"
         with self.captureOnCommitCallbacks(execute=True):
             user.profile.save()
@@ -159,7 +159,7 @@ class ButtondownSignalTests(TestCase):
             f"{_BASE_URL}/subscribers/bd-uuid-signal",
             json={"id": "bd-uuid-signal"},
         )
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.save()
         calls_before = len(rsps.calls)
 
@@ -183,7 +183,7 @@ class ButtondownSignalTests(TestCase):
     def test_membership_save_not_configured(self):
         """A SessionMembership save does not sync when Buttondown isn't configured."""
         user = UserFactory.create()
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.save()
 
         SessionMembershipFactory.create(user=user)
@@ -203,7 +203,7 @@ class ButtondownSignalTests(TestCase):
             f"{_BASE_URL}/subscribers/bd-uuid-signal",
             json={"id": "bd-uuid-signal"},
         )
-        user.profile.email_confirmed = True
+        EmailAddressFactory.create(user=user)
         user.profile.save()
         membership = SessionMembershipFactory.create(user=user)
         calls_before = len(rsps.calls)

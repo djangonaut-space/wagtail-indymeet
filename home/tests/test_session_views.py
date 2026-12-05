@@ -65,7 +65,7 @@ class SessionViewTests(TestCase):
         self.assertNotContains(response, 'href="None" target="_blank"')
 
     def test_session_list_email_not_confirmed(self):
-        user = UserFactory.create(profile__email_confirmed=False)
+        user = UserFactory.create()
         self.client.force_login(user)
         response = self.client.get(reverse("session_list"))
         self.assertEqual(response.status_code, 200)
@@ -79,7 +79,7 @@ class SessionViewTests(TestCase):
         self.assertContains(response, "You may not be able to apply for sessions")
 
     def test_session_list_email_confirmed(self):
-        user = UserFactory.create(profile__email_confirmed=True)
+        user = UserFactory.create(email_confirmed=True)
         self.client.force_login(user)
         response = self.client.get(reverse("session_list"))
         self.assertEqual(response.status_code, 200)
@@ -93,7 +93,7 @@ class SessionViewTests(TestCase):
         self.assertNotContains(response, "You may not be able to apply for sessions")
 
     def test_session_list_email_confirmed_already_applied(self):
-        user = UserFactory.create(profile__email_confirmed=True)
+        user = UserFactory.create(email_confirmed=True)
         survey_response = UserSurveyResponseFactory(survey=self.survey, user=user)
         self.client.force_login(user)
         response = self.client.get(reverse("session_list"))
@@ -130,7 +130,7 @@ class SessionViewTests(TestCase):
         self.assertNotContains(response, "You may not be able to apply for sessions")
 
     def test_session_detail_open_application_with_survey_email_not_confirmed(self):
-        user = UserFactory.create(profile__email_confirmed=False)
+        user = UserFactory.create()
         self.client.force_login(user)
         url = reverse(
             "session_detail",
@@ -150,7 +150,7 @@ class SessionViewTests(TestCase):
         self.assertContains(response, "You may not be able to apply for sessions")
 
     def test_session_detail_open_application_with_survey_email_confirmed(self):
-        user = UserFactory.create(profile__email_confirmed=True)
+        user = UserFactory.create(email_confirmed=True)
         self.client.force_login(user)
         url = reverse(
             "session_detail",
@@ -172,7 +172,7 @@ class SessionViewTests(TestCase):
     def test_session_detail_open_application_with_survey_email_confirmed_already_applied(
         self,
     ):
-        user = UserFactory.create(profile__email_confirmed=True)
+        user = UserFactory.create(email_confirmed=True)
         UserSurveyResponseFactory(survey=self.survey, user=user)
         self.client.force_login(user)
         url = reverse(

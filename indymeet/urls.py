@@ -1,18 +1,25 @@
 import os
 
+from allauth.account.decorators import secure_admin_login
 from django.conf import settings
 from django.contrib import admin
 from django.urls import include
 from django.urls import path
 from wagtail import urls as wagtail_urls
 from wagtail.admin import urls as wagtailadmin_urls
+from wagtail.admin.views.account import LoginView as WagtailLoginView
 from wagtail.documents import urls as wagtaildocs_urls
 
 from home.integrations.buttondown.webhook import buttondown_webhook
 
+# The admin login forms only ask for a password, which would let a user skip
+# their two-factor code. allauth sends them to the main login instead.
+admin.site.login = secure_admin_login(admin.site.login)
+
 urlpatterns = [
     path("django-admin/", admin.site.urls),
     path("webhooks/buttondown/", buttondown_webhook, name="buttondown_webhook"),
+    path("admin/login/", secure_admin_login(WagtailLoginView.as_view())),
     path("admin/", include(wagtailadmin_urls)),
     path("documents/", include(wagtaildocs_urls)),
     path("accounts/", include("accounts.urls"), name="accounts"),
