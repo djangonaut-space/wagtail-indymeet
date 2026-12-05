@@ -1357,3 +1357,45 @@ class TestVolunteerSurveyInterviewSkip:
         assert list(
             response.volunteer_role_applications.values_list("role", "preference")
         ) == [(constants.NAVIGATOR, 1)]
+
+
+class TestSurveyCharacterCount:
+    """Text answers show how many characters are used against the limit."""
+
+    @pytest.fixture
+    def survey(self, db) -> Survey:
+        survey = SurveyFactory.create(name="Feedback")
+        QuestionFactory.create(
+            survey=survey, label="Tell us more", type_field=TypeField.TEXT_AREA
+        )
+        return survey
+
+    @pytest.fixture
+    def user(self, db) -> CustomUser:
+        user = CustomUser.objects.create_user(
+            username="counter", email="counter@example.com", password="testpass123"
+        )
+        user.profile.email_confirmed = True
+        user.profile.save()
+        return user
+
+    def test_counter_updates(self, page: Page, survey: Survey, user: CustomUser):
+        page.goto(reverse("login"))
+        page.get_by_label("Username").fill(user.username)
+        page.get_by_label("Password").fill("testpass123")
+        page.get_by_role("button", name="Login").click()
+        expect(page).not_to_have_url(re.compile(r"/login"))
+
+        page.goto(reverse("survey_response_create", kwargs={"slug": survey.slug}))
+        expect(page.get_by_text("Maximum 700 characters.")).to_be_visible()
+        count = page.get_by_test_id("character-count")
+        expect(count).to_have_text("0 / 700")
+
+        answer = page.get_by_role("textbox")
+        answer.fill("Šárka\nhello")
+        expect(count).to_have_text("11 / 700")
+        expect(count).to_have_class(re.compile("text-gray-500"))
+
+        answer.fill("a" * 701)
+        expect(count).to_have_text("701 / 700")
+        expect(count).to_have_class(re.compile("text-red-600"))

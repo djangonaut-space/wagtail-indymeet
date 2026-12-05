@@ -95,6 +95,51 @@ class UserSurveyResponseFormTests(TestCase):
             ["Value cannot be greater than maximum allowed number of ratings."],
         )
 
+    def test_character_limit_help_text(self):
+        """Text questions state their limit; other types keep their help text."""
+        question = QuestionFactory.create(
+            survey=self.survey,
+            type_field=TypeField.TEXT_AREA,
+            help_text="Tell us more.",
+        )
+        form = CreateUserSurveyResponseForm(survey=self.survey, user=self.user)
+        self.assertEqual(
+            form.fields[f"field_survey_{question.id}"].help_text,
+            "Tell us more.\nMaximum 700 characters.",
+        )
+        self.assertEqual(
+            form.fields[f"field_survey_{self.question_ids['TEXT']}"].help_text,
+            "Maximum 700 characters.",
+        )
+        self.assertEqual(
+            form.fields[f"field_survey_{self.question_ids['RATING']}"].help_text, ""
+        )
+
+    def test_character_limit_counts_newline_once(self):
+        """Browsers send textarea newlines as CRLF, which shouldn't count twice."""
+        field_name = f"field_survey_{self.question_ids['TEXT_AREA']}"
+        form = CreateUserSurveyResponseForm(
+            survey=self.survey,
+            user=self.user,
+            data={field_name: "a" * 698 + "\r\na"},
+        )
+        form.is_valid()
+        self.assertNotIn(field_name, form.errors)
+        self.assertEqual(form.cleaned_data[field_name], "a" * 698 + "\na")
+
+    def test_character_limit_exceeded(self):
+        field_name = f"field_survey_{self.question_ids['TEXT_AREA']}"
+        form = CreateUserSurveyResponseForm(
+            survey=self.survey,
+            user=self.user,
+            data={field_name: "a" * 701},
+        )
+        self.assertFalse(form.is_valid())
+        self.assertEqual(
+            form.errors[field_name],
+            ["Ensure this value has at most 700 characters (it has 701)."],
+        )
+
     def test_save_fields_required(self):
         form = CreateUserSurveyResponseForm(
             survey=self.survey,
