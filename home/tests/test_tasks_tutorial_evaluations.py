@@ -15,6 +15,7 @@ from home.factories import (
     SurveyFactory,
     UserQuestionResponseFactory,
     UserSurveyResponseFactory,
+    VolunteerApplicationSurveyFactory,
 )
 from home.integrations.github import Reason, SubmissionResult
 from home.models import TutorialEvaluation
@@ -42,8 +43,11 @@ def _active_session(**kwargs):
 
 
 def _response_for(session):
-    survey = SurveyFactory(session=session)
-    return UserSurveyResponseFactory(survey=survey)
+    """A response to the session's Djangonaut application survey."""
+    if session.application_survey is None:
+        session.application_survey = SurveyFactory(session=session)
+        session.save(update_fields=["application_survey"])
+    return UserSurveyResponseFactory(survey=session.application_survey)
 
 
 def _link_response(survey_response, link):
@@ -58,12 +62,37 @@ def _link_response(survey_response, link):
 
 class ScheduleEvaluationIfNeededTests(TestCase):
     def test_no_session(self):
-        """A survey response with no session is not scheduled."""
+        """A response to a survey that isn't any session's application is not scheduled."""
         response = UserSurveyResponseFactory(survey=SurveyFactory(session=None))
 
         schedule_evaluation_if_needed(response)
 
         self.assertFalse(TutorialEvaluation.objects.exists())
+
+    @patch("home.tasks.tutorial_evaluations.reevaluate_tutorial_submission")
+    def test_session_survey_that_is_not_the_application(self, mock_reevaluate):
+        """A response to another survey tied to the session is not scheduled."""
+        response = UserSurveyResponseFactory(
+            survey=SurveyFactory(session=_active_session())
+        )
+
+        schedule_evaluation_if_needed(response)
+
+        self.assertFalse(TutorialEvaluation.objects.exists())
+        mock_reevaluate.enqueue.assert_not_called()
+
+    @patch("home.tasks.tutorial_evaluations.reevaluate_tutorial_submission")
+    def test_volunteer_application(self, mock_reevaluate):
+        """A volunteer application response is not scheduled."""
+        volunteer_survey = VolunteerApplicationSurveyFactory(
+            session=_active_session()
+        ).survey
+        response = UserSurveyResponseFactory(survey=volunteer_survey)
+
+        schedule_evaluation_if_needed(response)
+
+        self.assertFalse(TutorialEvaluation.objects.exists())
+        mock_reevaluate.enqueue.assert_not_called()
 
     @patch("home.tasks.tutorial_evaluations.reevaluate_tutorial_submission")
     def test_schedules_and_enqueues_immediately(self, mock_reevaluate):
@@ -317,6 +346,23 @@ class SendDueTutorialRemindersTests(TestCase):
         self.assertIn("Session 9", sent.subject)
         self.assertIn("Django contribution tutorial", sent.body)
 
+    def test_skips_volunteer_application(self):
+        """An existing evaluation of a volunteer application gets no reminder."""
+        volunteer_survey = VolunteerApplicationSurveyFactory(
+            session=_active_session()
+        ).survey
+        evaluation = TutorialEvaluation.objects.create(
+            user_survey_response=UserSurveyResponseFactory(survey=volunteer_survey),
+            result=2,
+            evaluated_at=timezone.now(),
+        )
+
+        send_due_tutorial_reminders.call()
+
+        evaluation.refresh_from_db()
+        self.assertIsNone(evaluation.reminder_sent_at)
+        self.assertEqual(len(mail.outbox), 0)
+
     def test_skips_already_reminded(self):
         """An evaluation that already got a reminder isn't emailed again."""
         response = _response_for(_active_session())
@@ -384,8 +430,9 @@ class SendDueTutorialRemindersTests(TestCase):
             self.assertEqual(len(mail.outbox), 1)
 
     def test_no_session_ignores_deadline(self):
-        """A response with no session has no deadline to reason about, so it's reminded."""
+        """A response with no survey session has no deadline to reason about, so it's reminded."""
         survey = SurveyFactory(session=None)
+        SessionFactory(application_survey=survey)
         response = UserSurveyResponseFactory(survey=survey)
         TutorialEvaluation.objects.create(
             user_survey_response=response,

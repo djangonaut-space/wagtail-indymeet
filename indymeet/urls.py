@@ -1,5 +1,3 @@
-import os
-
 from django.conf import settings
 from django.contrib import admin
 from django.urls import include
@@ -29,7 +27,7 @@ if settings.DEBUG:
     urlpatterns += staticfiles_urlpatterns()
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
-    if os.environ.get("ENABLE_TOOLBAR"):
+    if settings.ENABLE_TOOLBAR:
         urlpatterns += [
             path("__debug__/", include("debug_toolbar.urls")),
         ]

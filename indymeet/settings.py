@@ -1,19 +1,20 @@
 import os
 
 import dj_database_url
+import environ
 import sentry_sdk
 from django.forms.renderers import TemplatesSetting
-from dotenv import load_dotenv
 from sentry_sdk.integrations.django import DjangoIntegration
-
-load_dotenv()
-
-DEBUG = bool(os.getenv("DEBUG"))
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(PROJECT_DIR)
 
-SECRET_KEY = os.environ.get("SECRET_KEY")
+env = environ.Env()
+environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
+
+DEBUG = env.bool("DEBUG", default=False)
+
+SECRET_KEY = env.str("SECRET_KEY", default="")
 if not SECRET_KEY:
     raise ValueError("SECRET_KEY environment variable must be set.")
 
@@ -134,7 +135,7 @@ DATABASES = {
 # unaffected. Used for the Playwright suite via `just test-playwright`; see
 # `just build-test-db-template`.
 DATABASES["default"]["TEST"] = {
-    "TEMPLATE": os.getenv("TEST_DB_TEMPLATE", ""),
+    "TEMPLATE": env.str("TEST_DB_TEMPLATE", default=""),
 }
 
 CACHES = {
@@ -181,7 +182,7 @@ STORAGES = {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
     },
     "staticfiles": {
-        "BACKEND": os.getenv(
+        "BACKEND": env.str(
             "STATICFILES_BACKEND",
             "django.contrib.staticfiles.storage.StaticFilesStorage",
         ),
@@ -196,7 +197,7 @@ MEDIA_URL = "/media/"
 
 TASKS = {
     "default": {
-        "BACKEND": os.getenv(
+        "BACKEND": env.str(
             "TASK_BACKEND",
             # Run tasks synchronously in development so tests and manual testing
             # see results immediately without a separate worker process.
@@ -205,7 +206,7 @@ TASKS = {
     }
 }
 
-EMAIL_BACKEND = os.getenv(
+EMAIL_BACKEND = env.str(
     "EMAIL_BACKEND",
     # Use locmem in development so pytest's mail.outbox works and emails
     # don't require a mail server. Override with EMAIL_BACKEND=console in
@@ -214,22 +215,22 @@ EMAIL_BACKEND = os.getenv(
 )
 
 # Used by the SMTP backend. In Docker these point at the Mailpit service.
-EMAIL_HOST = os.getenv("EMAIL_HOST", "localhost")
-EMAIL_PORT = int(os.getenv("EMAIL_PORT", "25"))
+EMAIL_HOST = env.str("EMAIL_HOST", default="localhost")
+EMAIL_PORT = env.int("EMAIL_PORT", default=25)
 
 if EMAIL_BACKEND == "anymail.backends.mailjet.EmailBackend":
-    MAILJET_API_KEY = os.getenv("MAILJET_API_KEY")
-    MAILJET_SECRET_KEY = os.getenv("MAILJET_SECRET_KEY")
+    MAILJET_API_KEY = env.str("MAILJET_API_KEY", default=None)
+    MAILJET_SECRET_KEY = env.str("MAILJET_SECRET_KEY", default=None)
     ANYMAIL = {
         "MAILJET_API_KEY": MAILJET_API_KEY,
         "MAILJET_SECRET_KEY": MAILJET_SECRET_KEY,
     }
 
-RECAPTCHA_PUBLIC_KEY = os.getenv(
+RECAPTCHA_PUBLIC_KEY = env.str(
     "RECAPTCHA_PUBLIC_KEY",
     "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI" if DEBUG else None,
 )
-RECAPTCHA_PRIVATE_KEY = os.getenv(
+RECAPTCHA_PRIVATE_KEY = env.str(
     "RECAPTCHA_PRIVATE_KEY",
     "6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe" if DEBUG else None,
 )
@@ -262,7 +263,7 @@ MIGRATION_MODULES = {"puput": "home.puput_migrations"}
 
 TAILWIND_APP_NAME = "theme"
 
-_sentry_dsn = os.environ.get("SENTRY_DSN")
+_sentry_dsn = env.str("SENTRY_DSN", default="")
 if not DEBUG and _sentry_dsn:
     sentry_sdk.init(
         dsn=_sentry_dsn,
@@ -279,7 +280,8 @@ if not DEBUG and _sentry_dsn:
     )
 
 
-if os.environ.get("ENABLE_TOOLBAR"):
+ENABLE_TOOLBAR = env.bool("ENABLE_TOOLBAR", default=False)
+if ENABLE_TOOLBAR:
     INSTALLED_APPS += ["debug_toolbar"]
     MIDDLEWARE += ["debug_toolbar.middleware.DebugToolbarMiddleware"]
 
@@ -317,8 +319,8 @@ FORM_RENDERER = "indymeet.settings.FormRenderer"
 URLIZE_ASSUME_HTTPS = True
 
 # Cloudflare settings
-CLOUDFLARE_BEARER_TOKEN = os.getenv("CLOUDFLARE_BEARER_TOKEN")
-CLOUDFLARE_ZONE_ID = os.getenv("CLOUDFLARE_ZONE_ID")
+CLOUDFLARE_BEARER_TOKEN = env.str("CLOUDFLARE_BEARER_TOKEN", default=None)
+CLOUDFLARE_ZONE_ID = env.str("CLOUDFLARE_ZONE_ID", default=None)
 if CLOUDFLARE_BEARER_TOKEN and CLOUDFLARE_ZONE_ID:
     WAGTAILFRONTENDCACHE = {
         "cloudflare": {
@@ -333,9 +335,9 @@ if CLOUDFLARE_BEARER_TOKEN and CLOUDFLARE_ZONE_ID:
 # Identify what environment the application is running in.
 # The value for production is "production". Email subjects are prefixed with
 # the environment name when ENVIRONMENT != "production".
-ENVIRONMENT = os.environ.get("ENVIRONMENT", "dev")
+ENVIRONMENT = env.str("ENVIRONMENT", default="dev")
 
-BASE_URL = os.getenv(
+BASE_URL = env.str(
     "BASE_URL",
     "http://localhost:8000",
 )
@@ -343,36 +345,36 @@ BASE_URL = os.getenv(
 # Any emails specified here can receive transactional emails in non-production environments.
 ALLOWED_EMAILS_FOR_TESTING = [
     email
-    for email in (os.environ.get("ALLOWED_EMAILS_FOR_TESTING") or "").split(";")
+    for email in env.str("ALLOWED_EMAILS_FOR_TESTING", default="").split(";")
     if email
 ]
 
 # Zoom Server-to-Server OAuth credentials for automatic meeting creation.
 # Set all three to enable; leave unset to disable the feature.
-ZOOM_ACCOUNT_ID = os.environ.get("ZOOM_ACCOUNT_ID")
-ZOOM_CLIENT_ID = os.environ.get("ZOOM_CLIENT_ID")
-ZOOM_CLIENT_SECRET = os.environ.get("ZOOM_CLIENT_SECRET")
+ZOOM_ACCOUNT_ID = env.str("ZOOM_ACCOUNT_ID", default=None)
+ZOOM_CLIENT_ID = env.str("ZOOM_CLIENT_ID", default=None)
+ZOOM_CLIENT_SECRET = env.str("ZOOM_CLIENT_SECRET", default=None)
 
 # Buttondown newsletter integration.
 # Set to enable; leave unset to disable.
-BUTTONDOWN_API_KEY = os.environ.get("BUTTONDOWN_API_KEY")
-BUTTONDOWN_WEBHOOK_SECRET = os.environ.get("BUTTONDOWN_WEBHOOK_SECRET")
+BUTTONDOWN_API_KEY = env.str("BUTTONDOWN_API_KEY", default=None)
+BUTTONDOWN_WEBHOOK_SECRET = env.str("BUTTONDOWN_WEBHOOK_SECRET", default=None)
 
 # Discord scheduled-event sync and session channel/role management.
 # Set DISCORD_BOT_TOKEN and DISCORD_GUILD_ID to enable; leave unset to disable.
-DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
-DISCORD_GUILD_ID = os.environ.get("DISCORD_GUILD_ID")
+DISCORD_BOT_TOKEN = env.str("DISCORD_BOT_TOKEN", default=None)
+DISCORD_GUILD_ID = env.str("DISCORD_GUILD_ID", default=None)
 
 # Id of the bot's own role on the guild (Discord assigns this automatically
 # when the bot is invited with the `bot` OAuth2 scope). Session setup/teardown
 # grant this role explicit view access on every private channel they manage,
 # since Discord only bypasses per-channel overwrites for Administrator — see
 # docs/integrations/discord.md.
-DISCORD_BOT_ROLE_ID = os.environ.get("DISCORD_BOT_ROLE_ID")
+DISCORD_BOT_ROLE_ID = env.str("DISCORD_BOT_ROLE_ID", default=None)
 
 # GitHub API token for Djangonaut stats collection (Issue #615).
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+GITHUB_TOKEN = env.str("GITHUB_TOKEN", default="")
 
 # When running load tests, it's helpful to remove some functionality
 # such as confirmation emails.
-LOAD_TESTING = os.environ.get("LOAD_TESTING", False)
+LOAD_TESTING = env.bool("LOAD_TESTING", default=False)
