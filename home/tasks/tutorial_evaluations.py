@@ -8,7 +8,7 @@ from django_tasks import task
 
 from home import email
 from home.integrations.github import SubmissionResult, evaluate_submission
-from home.models import TutorialEvaluation, UserSurveyResponse
+from home.models import Session, TutorialEvaluation, UserSurveyResponse
 from home.models.tutorial_evaluation import Result
 
 # The key of the application survey question that collects the tutorial
@@ -42,7 +42,9 @@ def schedule_evaluation_if_needed(user_survey_response: UserSurveyResponse) -> N
     to pick up too: if the enqueue below never runs (e.g. a deploy between the
     two), the daily job still catches it.
     """
-    if user_survey_response.survey.session_id is None:
+    if not Session.objects.filter(
+        application_survey_id=user_survey_response.survey_id
+    ).exists():
         return
 
     with transaction.atomic():

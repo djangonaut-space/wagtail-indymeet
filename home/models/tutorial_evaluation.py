@@ -10,6 +10,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from home.models.base import BaseModel
+from home.models.session import Session
 
 
 class Result(models.IntegerChoices):
@@ -24,12 +25,21 @@ class Result(models.IntegerChoices):
 class TutorialEvaluationQuerySet(models.QuerySet):
     def due(self) -> "TutorialEvaluationQuerySet":
         """Filter to evaluations the scheduled job should re-check."""
-        return self.filter(pending=True)
+        return self.filter(
+            pending=True,
+            user_survey_response__survey_id__in=Session.objects.values(
+                "application_survey_id"
+            ),
+        )
 
     def needing_reminder(self) -> "TutorialEvaluationQuerySet":
         """Filter to evaluated, non-passing evaluations that haven't been reminded about yet."""
         return self.filter(
-            evaluated_at__isnull=False, reminder_sent_at__isnull=True
+            evaluated_at__isnull=False,
+            reminder_sent_at__isnull=True,
+            user_survey_response__survey_id__in=Session.objects.values(
+                "application_survey_id"
+            ),
         ).exclude(result=Result.CORRECT)
 
 
