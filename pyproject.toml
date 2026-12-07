@@ -11,7 +11,6 @@ dependencies = [
     "django-anymail",
     "six",
     "django-recaptcha>=4",
-    "python-dotenv",
     "puput",
     "urllib3",
     "django-extensions",
@@ -35,6 +34,7 @@ dependencies = [
     "pygithub>=2.10.0",
     "django-crontask",
     "weasyprint>=70.0",
+    "django-environ>=0.14.0",
 ]
 
 [tool.uv.sources]
