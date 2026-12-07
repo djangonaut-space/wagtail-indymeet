@@ -12,7 +12,7 @@ BASE_DIR = os.path.dirname(PROJECT_DIR)
 env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
 
-DEBUG = bool(os.getenv("DEBUG"))
+DEBUG = env.bool("DEBUG", default=False)
 
 SECRET_KEY = env.str("SECRET_KEY", default="")
 if not SECRET_KEY:
@@ -216,7 +216,7 @@ EMAIL_BACKEND = env.str(
 
 # Used by the SMTP backend. In Docker these point at the Mailpit service.
 EMAIL_HOST = env.str("EMAIL_HOST", default="localhost")
-EMAIL_PORT = int(os.getenv("EMAIL_PORT", "25"))
+EMAIL_PORT = env.int("EMAIL_PORT", default=25)
 
 if EMAIL_BACKEND == "anymail.backends.mailjet.EmailBackend":
     MAILJET_API_KEY = env.str("MAILJET_API_KEY", default=None)
@@ -280,7 +280,8 @@ if not DEBUG and _sentry_dsn:
     )
 
 
-if os.environ.get("ENABLE_TOOLBAR"):
+ENABLE_TOOLBAR = env.bool("ENABLE_TOOLBAR", default=False)
+if ENABLE_TOOLBAR:
     INSTALLED_APPS += ["debug_toolbar"]
     MIDDLEWARE += ["debug_toolbar.middleware.DebugToolbarMiddleware"]
 
@@ -376,4 +377,4 @@ GITHUB_TOKEN = env.str("GITHUB_TOKEN", default="")
 
 # When running load tests, it's helpful to remove some functionality
 # such as confirmation emails.
-LOAD_TESTING = os.environ.get("LOAD_TESTING", False)
+LOAD_TESTING = env.bool("LOAD_TESTING", default=False)
