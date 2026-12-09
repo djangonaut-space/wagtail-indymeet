@@ -30,9 +30,10 @@ from django.utils.formats import date_format
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 from github import GithubException
-from import_export import fields, resources
+from import_export import fields
 from import_export.admin import ExportMixin
 
+from accounts.resources import PROFILE_EXPORT_COLUMNS, ProfileExportResource
 from home import constants
 from home.integrations.discord.service import resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
@@ -677,7 +678,7 @@ class SessionMembershipInline(admin.TabularInline):
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
 
-class SessionMembershipResource(resources.ModelResource):
+class SessionMembershipResource(ProfileExportResource):
     """Export resource for SessionMembership with related data."""
 
     user_email = fields.Field(column_name="user_email", attribute="user__email")
@@ -713,6 +714,7 @@ class SessionMembershipResource(resources.ModelResource):
             "accepted",
             "acceptance_deadline",
             "accepted_at",
+            *PROFILE_EXPORT_COLUMNS,
         )
         export_order = fields
 
