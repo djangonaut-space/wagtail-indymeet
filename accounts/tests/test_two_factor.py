@@ -16,6 +16,7 @@ from django.test import override_settings
 from django.test import RequestFactory
 from django.test import TestCase
 from django.urls import reverse
+from django.urls import reverse_lazy
 
 from accounts.tests.two_factor_helpers import create_user
 from accounts.tests.two_factor_helpers import current_code
@@ -25,8 +26,8 @@ from accounts.tests.two_factor_helpers import recovery_codes
 from accounts.tests.two_factor_helpers import submit_password
 from accounts.two_factor import has_two_factor
 
-ACTIVATE_URL = "/accounts/2fa/totp/activate/"
-CODE_URL = "/accounts/2fa/authenticate/"
+ACTIVATE_URL = reverse_lazy("mfa_activate_totp")
+CODE_URL = reverse_lazy("mfa_authenticate")
 
 
 class TwoFactorTestCase(TestCase):
@@ -211,7 +212,7 @@ class LoginWithTwoFactorTests(TwoFactorTestCase):
         self.assertContains(response, "protected by two-factor authentication")
 
     def test_authenticator_code_completes_login(self):
-        submit_password(self.client, self.user, next="/accounts/availability/")
+        submit_password(self.client, self.user, next=reverse("availability"))
 
         response = self.client.post(CODE_URL, {"code": current_code(self.secret)})
 
