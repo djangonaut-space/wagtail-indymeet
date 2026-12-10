@@ -1,13 +1,18 @@
-{% extends "base.html" %}
+{% extends "allauth/layouts/site.html" %}
 {% comment %}
-    The layout every django-allauth page extends. It places allauth's pages
-    inside the site's own base template; the pieces they are built from are
-    styled in allauth/elements/.
+    The layout every django-allauth page extends; the pieces those pages are
+    built from are styled in allauth/elements/. Signed-in users reach these
+    pages from their profile, so they get a breadcrumb back to it.
 {% endcomment %}
-{% load static %}
-{% block title %}{% block head_title %}{% endblock head_title %} | Djangonaut Space{% endblock title %}
-{% block title_suffix %}{% endblock title_suffix %}
-{% block extra_css %}
-<link rel="stylesheet" href="{% static 'css/registration.css' %}">
-{% endblock extra_css %}
-{% block content_class %} mx-auto max-w-xl px-2 py-8 md:px-4{% endblock content_class %}
+{% load i18n %}
+{% block breadcrumbs %}
+{% if user.is_authenticated %}
+<nav class="mb-4 text-sm" aria-label="breadcrumb">
+    <ol class="flex items-center gap-2">
+        <li><a href="{% url 'profile' %}">{% translate "Profile" %}</a></li>
+        <li class="text-gray-400">/</li>
+        <li class="text-gray-600">{% block head_title %}{% endblock head_title %}</li>
+    </ol>
+</nav>
+{% endif %}
+{% endblock breadcrumbs %}

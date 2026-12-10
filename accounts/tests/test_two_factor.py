@@ -69,6 +69,37 @@ class ActivationTests(TwoFactorTestCase):
         self.assertTemplateUsed(response, "base.html")
         self.assertContains(response, "An authenticator app is not active.")
 
+    def test_breadcrumbs_link_to_profile(self):
+        """Pages managing two-factor link back to the profile they're reached from."""
+        enable_two_factor(self.user)
+        reauthenticate(self.client)
+
+        response = self.client.get(reverse("mfa_view_recovery_codes"))
+
+        self.assertContains(
+            response,
+            f'<li><a href="{reverse("profile")}">Profile</a></li>',
+            html=True,
+        )
+        self.assertContains(
+            response, '<li class="text-gray-600">Recovery Codes</li>', html=True
+        )
+
+    def test_confirm_access_breadcrumbs(self):
+        response = self.client.get(reverse("account_reauthenticate"))
+
+        self.assertContains(
+            response, '<li class="text-gray-600">Confirm Access</li>', html=True
+        )
+
+    def test_no_breadcrumbs_when_signed_out(self):
+        """Login and signup pages share the layout but have no profile to go back to."""
+        self.client.logout()
+
+        response = self.client.get(reverse("account_login"))
+
+        self.assertNotContains(response, 'aria-label="breadcrumb"')
+
     def test_setup_asks_for_the_password_first(self):
         response = self.client.get(ACTIVATE_URL)
 

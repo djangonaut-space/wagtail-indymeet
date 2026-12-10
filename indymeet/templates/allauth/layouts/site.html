@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% comment %}
+    Places django-allauth's pages inside the site's own base template. Kept
+    apart from allauth/layouts/base.html because that template places
+    head_title a second time, in the breadcrumb, and a template can only
+    define a block once.
+{% endcomment %}
+{% load static %}
+{% block title %}{% block head_title %}{% endblock head_title %} | Djangonaut Space{% endblock title %}
+{% block title_suffix %}{% endblock title_suffix %}
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/registration.css' %}">
+{% endblock extra_css %}
+{% block content_class %} mx-auto max-w-xl px-2 py-8 md:px-4{% endblock content_class %}
