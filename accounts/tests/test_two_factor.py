@@ -126,11 +126,29 @@ class ActivationTests(TwoFactorTestCase):
     def test_valid_code_turns_two_factor_on_and_shows_recovery_codes(self):
         response = self.activate()
 
-        self.assertRedirects(response, reverse("mfa_view_recovery_codes"))
+        # Fetching the redirect would use up the one view of the codes.
+        self.assertRedirects(
+            response,
+            reverse("mfa_view_recovery_codes"),
+            fetch_redirect_response=False,
+        )
         self.assertTrue(has_two_factor(self.user))
         codes = recovery_codes(self.user)
         self.assertEqual(len(codes), 10)
         self.assertContains(self.client.get(response.url), codes[0])
+
+    def test_recovery_codes_are_shown_once(self):
+        """After the first view, codes can only be replaced, not seen or downloaded."""
+        self.activate()
+        codes = recovery_codes(self.user)
+        self.client.get(reverse("mfa_view_recovery_codes"))
+
+        response = self.client.get(reverse("mfa_view_recovery_codes"))
+
+        self.assertNotContains(response, codes[0])
+        self.assertContains(response, reverse("mfa_generate_recovery_codes"))
+        download = self.client.get(reverse("mfa_download_recovery_codes"))
+        self.assertEqual(download.status_code, 403)
 
     def test_user_is_emailed_when_two_factor_is_turned_on(self):
         self.activate()

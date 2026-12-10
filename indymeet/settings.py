@@ -381,6 +381,9 @@ MFA_TOTP_ISSUER = (
     else f"Djangonaut Space ({ENVIRONMENT})"
 )
 MFA_SUPPORTED_TYPES = ["totp", "recovery_codes"]
+# Recovery codes are shown once, when they're generated. Afterwards they can only
+# be replaced, not viewed or downloaded again.
+MFA_RECOVERY_CODES_SHOW_ONCE = True
 # Two-factor authentication is optional, except that staff and superusers need
 # it to use the admin sites. Off in local development.
 TWO_FACTOR_REQUIRED_FOR_STAFF = not DEBUG
