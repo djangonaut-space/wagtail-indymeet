@@ -364,6 +364,33 @@ class GitHubLoginTests(GitHubTestCase):
         self.assertRedirects(response, reverse("profile"))
         self.assertEqual(self.client.session[SESSION_KEY], str(self.user.pk))
 
+    def set_github_usernames(self, *, profile: str, previous_login: str) -> None:
+        self.user.profile.github_username = profile
+        self.user.profile.save()
+        SocialAccount.objects.filter(user=self.user).update(
+            extra_data={"login": previous_login}
+        )
+
+    def test_rename_on_github_updates_github_username(self):
+        self.set_github_usernames(profile="old-name", previous_login="old-name")
+
+        self.github_sign_in(login="octocat")
+
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.github_username, "octocat")
+
+    def test_github_username_is_replaced_by_connected_account(self):
+        """Covers a blank username and one typed in before connecting."""
+        for profile in ("", "typed-name"):
+            with self.subTest(profile=profile):
+                self.set_github_usernames(profile=profile, previous_login="octocat")
+                self.client.logout()
+
+                self.github_sign_in(login="octocat")
+
+                self.user.profile.refresh_from_db()
+                self.assertEqual(self.user.profile.github_username, "octocat")
+
     def test_deactivated_user_is_not_logged_in(self):
         self.user.is_active = False
         self.user.save()
@@ -401,6 +428,17 @@ class GitHubConnectTests(GitHubTestCase):
         self.assertEqual(CustomUser.objects.count(), 1)
         self.assertIn("Third-Party Account Connected", mail.outbox[0].subject)
         self.assertEqual(mail.outbox[0].to, [self.user.email])
+
+    def test_connecting_sets_github_username(self):
+        """The connected account replaces a username typed in earlier."""
+        self.user.profile.github_username = "typed-name"
+        self.user.profile.save()
+        reauthenticate(self.client)
+
+        self.github_sign_in(process="connect")
+
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.github_username, "octocat")
 
     def test_github_account_of_another_user_cannot_be_connected(self):
         other = create_user("other")

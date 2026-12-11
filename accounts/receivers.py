@@ -1,10 +1,14 @@
 """
 Signal handlers for managing user groups and staff status based on SessionMembership,
-and for syncing users to the Buttondown newsletter.
+for syncing users to the Buttondown newsletter, and for keeping profiles' GitHub
+usernames in step with connected GitHub accounts.
 """
 
 from allauth.account.models import EmailAddress
 from allauth.account.signals import email_confirmed
+from allauth.socialaccount.models import SocialLogin
+from allauth.socialaccount.signals import social_account_added
+from allauth.socialaccount.signals import social_account_updated
 from home import constants
 from django.contrib.auth.models import Group
 from django.db import transaction
@@ -109,6 +113,33 @@ def sync_buttondown_on_membership_delete(
     if not buttondown_enabled() or not instance.user.profile.email_confirmed:
         return
     sync_user_to_buttondown.enqueue(instance.user_id)
+
+
+def set_github_username(profile: UserProfile, login: str) -> None:
+    if login and profile.github_username != login:
+        profile.github_username = login
+        profile.save(update_fields=["github_username"])
+
+
+@receiver(
+    social_account_added, dispatch_uid="accounts.github_username_on_account_added"
+)
+@receiver(
+    social_account_updated, dispatch_uid="accounts.github_username_on_account_updated"
+)
+def github_username_from_connected_account(
+    sender, request: HttpRequest, sociallogin: SocialLogin, **kwargs
+) -> None:
+    """
+    Keep the profile's GitHub username equal to the connected GitHub account.
+
+    Connecting proves someone owns that account, so it replaces whatever they
+    typed. allauth refreshes the account's data on every GitHub sign-in, which
+    picks up renames on GitHub.
+    """
+    account = sociallogin.account
+    if account.provider == "github":
+        set_github_username(account.user.profile, account.extra_data.get("login", ""))
 
 
 @receiver(email_confirmed, dispatch_uid="accounts.sync_buttondown_on_email_confirmed")
