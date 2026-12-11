@@ -24,6 +24,19 @@ def pause_at_end(request):
     return pause and headed
 
 
+@pytest.fixture(scope="session")
+def base_url(pytestconfig: pytest.Config) -> str | None:
+    """
+    Replace pytest-playwright's own base_url fixture, which behaves the same.
+
+    The plugin's version is a method on a class, which pytest warns is deprecated
+    for session-scoped fixtures.
+    """
+    return (
+        pytestconfig.getoption("--base-url") or pytestconfig.getini("base_url") or None
+    )
+
+
 def pytest_runtest_setup(item):
     """
     Configure pytest environment per test item
