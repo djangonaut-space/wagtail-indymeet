@@ -77,6 +77,8 @@ norecursedirs = [
     "staticfiles",
     "mediafiles",
     "theme/static_src",
+    # Throwaway scripts that aren't kept up to date with the code.
+    "scratch",
 ]
 markers = [
     "playwright: browser/system tests; excluded from default local runs and executed in the dedicated Playwright phase",
