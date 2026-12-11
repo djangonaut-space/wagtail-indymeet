@@ -15,13 +15,14 @@ k6 run test_blog.js
 
 ## Testing the application flow
 
-There is a load test that covers signing up, logging in, setting availability then submitting an application. The following are the instructions on how to run it.
+There is a load test that covers signing up, setting availability then submitting an application. The following are the instructions on how to run it.
 
 1. SSH into server (see [deployment docs](../docs/deployment.md))
    ```bash
    ssh root@djangonaut.space
    ```
-2. Enable load testing configuration
+2. Enable load testing configuration. This turns off the captcha, email
+   confirmation and the rate limits on signing up and logging in.
    ```bash
    dokku config:set staging LOAD_TESTING=True
    ```

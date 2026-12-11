@@ -1,0 +1,18 @@
+{% extends "allauth/layouts/site.html" %}
+{% comment %}
+    The layout every django-allauth page extends; the pieces those pages are
+    built from are styled in allauth/elements/. Signed-in users reach these
+    pages from their profile, so they get a breadcrumb back to it.
+{% endcomment %}
+{% load i18n %}
+{% block breadcrumbs %}
+{% if user.is_authenticated %}
+<nav class="mb-4 text-sm" aria-label="breadcrumb">
+    <ol class="flex items-center gap-2">
+        <li><a href="{% url 'profile' %}">{% translate "Profile" %}</a></li>
+        <li class="text-gray-400">/</li>
+        <li class="text-gray-600">{% block head_title %}{% endblock head_title %}</li>
+    </ol>
+</nav>
+{% endif %}
+{% endblock breadcrumbs %}

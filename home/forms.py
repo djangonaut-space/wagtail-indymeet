@@ -3,6 +3,7 @@ import io
 import json
 from datetime import date
 
+from allauth.socialaccount.models import SocialAccount
 from django import forms
 from django.conf import settings
 from django.core import validators
@@ -236,18 +237,36 @@ class BaseSurveyForm(forms.Form):
                         required=False,
                     )
 
-                # Add GitHub username field for application sessions
-                self.fields["github_username"] = GitHubUsernameField(
-                    max_length=39,
-                    label=_("GitHub Username"),
-                    help_text=_("Your GitHub username (required for participation)"),
-                    required=True,
-                    initial=(
-                        self.user.profile.github_username
-                        if hasattr(self.user, "profile")
-                        else ""
-                    ),
-                )
+                self.fields["github_username"] = self.github_username_field()
+
+    def github_username_field(self) -> GitHubUsernameField:
+        """
+        The applicant's GitHub username, locked when they've connected GitHub.
+
+        A connected account overwrites the profile's username on every GitHub
+        sign-in, so a different value typed here wouldn't last.
+        """
+        field = GitHubUsernameField(
+            max_length=39,
+            label=_("GitHub Username"),
+            help_text=_("Your GitHub username (required for participation)"),
+            required=True,
+            initial=(
+                self.user.profile.github_username
+                if hasattr(self.user, "profile")
+                else ""
+            ),
+        )
+        account = (
+            SocialAccount.objects.filter(user=self.user, provider="github").first()
+            if self.user is not None
+            else None
+        )
+        if login := (account.extra_data.get("login", "") if account else ""):
+            field.initial = login
+            field.disabled = True
+            field.help_text = _("From the GitHub account connected to your profile.")
+        return field
 
     def clean(self):
         cleaned_data = super().clean()

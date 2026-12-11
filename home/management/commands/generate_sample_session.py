@@ -17,6 +17,7 @@ This command creates:
 from home import constants
 from datetime import date, timedelta
 
+from allauth.account.models import EmailAddress
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.management.base import BaseCommand, CommandError
@@ -316,10 +317,14 @@ class Command(BaseCommand):
         )
         user.set_password("testpass123")
         user.save(update_fields=["password"])
+        EmailAddress.objects.update_or_create(
+            user=user,
+            email=user.email,
+            defaults={"verified": True, "primary": True},
+        )
         profile = user.profile
-        profile.email_confirmed = True
         profile.interested_in = interested_in
-        profile.save(update_fields=["email_confirmed", "interested_in"])
+        profile.save(update_fields=["interested_in"])
         for role, passed in interviews:
             Interview.objects.update_or_create(
                 user=user, role=role, defaults={"passed": passed}

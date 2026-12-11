@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+from allauth.socialaccount.models import SocialAccount
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase
@@ -281,6 +282,41 @@ class EditUserSurveyResponseFormTests(TestCase):
         self.assertEqual(
             user_survey_response.userquestionresponse_set.get().value, "Yup"
         )
+
+    def test_github_username_editable_without_connected_account(self):
+        SessionFactory.create_active(self.simple_survey)
+        self.user.profile.github_username = "typed-name"
+        self.user.profile.save()
+
+        field = EditUserSurveyResponseForm(instance=self.user_survey_response).fields[
+            "github_username"
+        ]
+
+        self.assertEqual(field.initial, "typed-name")
+        self.assertFalse(field.disabled)
+
+    def test_github_username_locked_to_connected_account(self):
+        """A submitted value is ignored; the connected account's login is saved."""
+        SessionFactory.create_active(self.simple_survey)
+        SocialAccount.objects.create(
+            user=self.user, provider="github", uid="1", extra_data={"login": "octocat"}
+        )
+        self.user.profile.github_username = "typed-name"
+        self.user.profile.save()
+
+        form = EditUserSurveyResponseForm(
+            instance=self.user_survey_response,
+            data={
+                f"field_survey_{self.simple_survey_question.id}": "Yup",
+                "github_username": "someone-else",
+            },
+        )
+
+        self.assertTrue(form.fields["github_username"].disabled)
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.github_username, "octocat")
 
     def test_github_profile_url_saved_as_username(self):
         """A pasted profile URL is stored as the bare username."""
