@@ -1183,8 +1183,7 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
     def save_related(self, request, form, formsets, change) -> None:
         """Show reminder for superuser organizers to review group permissions.
 
-        A new session also gets copies of the base application surveys, and
-        its Discord role and invite when Discord is configured.
+        A new session also gets copies of the base application surveys.
         """
         current_organizer_count = set(
             form.instance.session_memberships.organizers().values_list("id", flat=True)

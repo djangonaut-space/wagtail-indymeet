@@ -977,12 +977,12 @@ class DiscordSessionTeardown(_DiscordSessionAction):
         """Grant session/alumni roles and strip active program roles guild-wide.
 
         One PATCH per affected member replaces their full role set: current
-        roles, plus the session-title and alumni roles their membership earns,
+        roles, plus the session and alumni roles their membership earns,
         minus the four active program roles. Guild members outside the session
         who still hold an active role get the subtraction-only update.
         """
         session_role_id = _ensure_role(
-            self.session.title, self.role_map, self.report.roles_created
+            self.session.short_name, self.role_map, self.report.roles_created
         )
         past_role_ids = {
             membership_role: _ensure_role(

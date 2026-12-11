@@ -663,7 +663,7 @@ class TeardownFixtureMixin:
     @classmethod
     def setUpTestData(cls):
         cls.session = SessionFactory.create(
-            title="Session 4",
+            title="Djangonaut Space Session 4",
             short_name="Session 4",
             discord_category_id="cat-1",
             discord_capnav_channel_id="chan-capnav",
