@@ -38,7 +38,7 @@ Grant the bot these permissions when inviting it (or via a role):
 | Mention @everyone, @here and All Roles | Ping roles from session announcements. Discord requires this to mention a role that isn't flagged *Allow anyone to @mention this role*; without it the mention still posts, it just doesn't notify. The message's `allowed_mentions` allow-list is what keeps this from ever pinging the whole server (see `home/integrations/discord/service.py`) |
 | View Channels, Send Messages, Embed Links, Attach Files, Add Reactions, Use External Emoji, Use External Stickers, Read Message History, Create Public Threads, Create Private Threads, Send Messages in Threads, Pin Messages, Send Voice Messages, Send Polls, Manage Messages, Manage Threads | Channel setup writes overwrites that *allow* these to team/staff roles — Discord only lets the bot allow a permission it holds itself, so without these on the bot's own role, channel creation fails with `403 Missing Permissions` (see `TRUSTED_MEMBER_PERMISSIONS`/`SESSION_STAFF_PERMISSIONS` in `home/integrations/discord/session_service.py`) |
 
-**Role hierarchy caveat:** Discord only lets the bot manage roles *below its own highest role*. Keep the bot's role above every role it manages (team roles, `Djangonauts`, `Captains`, `Navigators`, `Session Organizers`, session-title roles, `past *`, `Stars`), otherwise those calls fail with a 403.
+**Role hierarchy caveat:** Discord only lets the bot manage roles *below its own highest role*. Keep the bot's role above every role it manages (team roles, `Djangonauts`, `Captains`, `Navigators`, `Session Organizers`, session roles, `past *`, `Stars`), otherwise those calls fail with a 403.
 
 ## Inviting the Bot to a Server
 
@@ -69,8 +69,7 @@ The session actions look roles up by name (case-insensitively). These standing r
 These roles are created automatically when missing:
 
 - One role per team, named exactly after the team (setup)
-- One role per session, named after the session's short name, e.g. `Session 7` (session creation)
-- One role per session, named after the session title (teardown)
+- One role per session, named after the session's short name, e.g. `Session 7` (session creation; teardown recreates it if missing and grants it to members)
 - `Past Navigators`, `Past Captains`, `Past Session Organizers`, `Stars` (teardown)
 
 The expected names are defined as constants in `home/integrations/discord/session_service.py`.
@@ -115,10 +114,6 @@ The actions live in the **Discord** column of the Session changelist (Django adm
 Setup and teardown run as background tasks (`home/tasks/discord_session.py`) — the orchestration makes far too many Discord API calls for a request. Confirming the action enqueues the task and returns to the changelist; when the task finishes, the requesting user gets an email with the report (channels/roles touched, errors, and members that couldn't be matched to a Discord account). If the run had errors, superusers are CCed on that email so an admin can help fix the server.
 
 **Only one session may have Discord set up at a time.** Because teardown strips program roles from the whole server, an overlapping active session would lose access to its own channels. Setup and teardown both refuse to run while another session still has a Discord category recorded — tear the previous session down first. Teardown clears the category ID when it finishes, releasing the lock for the next session.
-
-### Session invite
-
-Adding a session in the admin enqueues `create_session_discord_invite`, which creates the session's short-name role and a never-expiring invite that grants it, then saves the invite as the session's Discord invite URL. Discord caps expiring invites at 7 days, which is why it doesn't expire at the end of the session. The invite points at the server's rules channel, or its system channel when there isn't one. A session that already has an invite URL is left alone, and failures are logged and leave the URL blank to fill in by hand.
 
 ### Set up Discord
 
