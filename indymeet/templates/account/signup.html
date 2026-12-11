@@ -15,6 +15,7 @@
 
         <!-- Box with shadow-->
         <div class="mb-4 md:mb-8 md:rounded-xl md:p-16 md:shadow-lg">
+            {% include "socialaccount/snippets/login.html" with above_form=True %}
             <form method="post" action="{% url 'account_signup' %}">
               {% csrf_token %}
 

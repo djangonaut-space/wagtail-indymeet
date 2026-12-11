@@ -1,10 +1,20 @@
 {% load i18n socialaccount %}
+{% comment %}
+    The "Continue with GitHub" button, split from the page's own form by an "or".
+    Include with above_form=True to put the button before the form.
+    The login process also covers new users: they're sent to the GitHub signup form.
+{% endcomment %}
 {% get_providers as socialaccount_providers %}
 {% if socialaccount_providers %}
+    {% if above_form %}
+        {% include "socialaccount/snippets/provider_list.html" with process="login" %}
+    {% endif %}
     <div class="my-6 flex items-center gap-4 text-sm text-gray-500">
         <span class="h-px flex-1 bg-gray-200"></span>
         <span>{% translate "or" %}</span>
         <span class="h-px flex-1 bg-gray-200"></span>
     </div>
-    {% include "socialaccount/snippets/provider_list.html" with process="login" %}
+    {% if not above_form %}
+        {% include "socialaccount/snippets/provider_list.html" with process="login" %}
+    {% endif %}
 {% endif %}

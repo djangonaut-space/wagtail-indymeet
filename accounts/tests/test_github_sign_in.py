@@ -150,6 +150,12 @@ class GitHubOfferedTests(GitHubTestCase):
             query["redirect_uri"], [f"https://testserver{GITHUB_CALLBACK_URL}"]
         )
 
+    def test_signup_page_offers_github_above_the_form(self):
+        content = self.client.get(reverse("account_signup")).content.decode()
+
+        button = content.index(f'action="{GITHUB_LOGIN_URL}?process=login"')
+        self.assertLess(button, content.index(f'action="{reverse("account_signup")}"'))
+
     def test_profile_links_to_github_connections(self):
         self.client.force_login(create_user())
 
@@ -162,6 +168,10 @@ class GitHubOfferedTests(GitHubTestCase):
         self.client.force_login(create_user())
 
         self.assertNotContains(self.client.get(reverse("profile")), CONNECTIONS_URL)
+        self.client.logout()
+        self.assertNotContains(
+            self.client.get(reverse("account_signup")), GITHUB_LOGIN_URL
+        )
         self.assertEqual(self.client.post(GITHUB_LOGIN_URL).status_code, 404)
 
     def test_visiting_the_github_login_asks_before_leaving_the_site(self):
