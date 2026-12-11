@@ -260,6 +260,59 @@ class Session(models.Model):
             )
         return missing
 
+    def missing_setup(self) -> list[str]:
+        """Describe what still needs to be set up before the session runs.
+
+        Sessions are created with only a few fields and filled in over the
+        months before they start, so organizers use this to see what's left.
+        """
+        missing = []
+        if not self.description:
+            missing.append(_("Description"))
+        if not self.application_survey_id and not self.application_url:
+            missing.append(_("Application survey"))
+        if not VolunteerApplicationSurvey.objects.filter(session=self).exists():
+            missing.append(_("Volunteer application survey"))
+        projects = list(self.available_projects.all())
+        if not projects:
+            missing.append(_("Available projects"))
+        for project in projects:
+            if not project.description:
+                missing.append(
+                    _("%(project)s: Description") % {"project": project.name}
+                )
+            if project.github_repo is None:
+                missing.append(
+                    _("%(project)s: GitHub repository URL") % {"project": project.name}
+                )
+        if not self.session_memberships.organizers().exists():
+            missing.append(_("Organizers"))
+        teams = list(
+            self.teams.annotate(
+                has_navigator=models.Exists(
+                    SessionMembership.objects.navigators().filter(
+                        team=models.OuterRef("pk")
+                    )
+                )
+            ).order_by("name")
+        )
+        if not teams:
+            missing.append(_("Teams"))
+        for team in teams:
+            if not team.has_navigator:
+                missing.append(_("%(team)s: Navigators") % {"team": team.name})
+            if not team.google_drive_folder:
+                missing.append(_("%(team)s: Google Drive folder") % {"team": team.name})
+        if not self.discord_invite_url:
+            missing.append(_("Discord invite URL"))
+        if not self.discord_category_id:
+            missing.append(_("Discord setup (run 'Set up Discord')"))
+        if not self.feedback_form_url:
+            missing.append(_("Feedback form URL"))
+        if not self.exit_survey_url:
+            missing.append(_("Exit survey URL"))
+        return missing
+
     def is_accepting_applications(self):
         """Determine if the current date is within the application window"""
         return (
