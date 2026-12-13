@@ -975,6 +975,7 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "discord_capnav_channel_id",
     )
     actions = [
+        "check_readiness_action",
         "auto_allocate_teams_action",
         preview_email.rejection_email_action,
         preview_email.waitlist_email_action,
@@ -1145,6 +1146,22 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
             ),
         ]
         return custom_urls + urls
+
+    @admin.action(description="Check session readiness")
+    def check_readiness_action(self, request, queryset) -> None:
+        """List what each selected session still needs set up."""
+        for session in queryset:
+            missing = session.missing_setup()
+            if missing:
+                self.message_user(
+                    request,
+                    f"{session} is missing: {', '.join(map(str, missing))}",
+                    messages.WARNING,
+                )
+            else:
+                self.message_user(
+                    request, f"{session} is fully set up.", messages.SUCCESS
+                )
 
     @admin.action(description="Auto-allocate Djangonauts to teams")
     def auto_allocate_teams_action(self, request, queryset):
