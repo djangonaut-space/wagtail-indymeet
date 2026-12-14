@@ -23,7 +23,7 @@ repos:
     - sphinx==8.1.3
     - tomli==2.1.0
 - repo: https://github.com/sphinx-contrib/sphinx-lint
-  rev: v1.0.2
+  rev: v1.1.0
   hooks:
   - id: sphinx-lint
 - repo: https://github.com/asottile/pyupgrade
