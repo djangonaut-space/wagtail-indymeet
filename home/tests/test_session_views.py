@@ -39,6 +39,13 @@ class SessionViewTests(TestCase):
             application_start_date=datetime(2023, 6, 1).date(),
             application_end_date=datetime(2023, 6, 20).date(),
         )
+        cls.session_application_future = SessionFactory.create(
+            application_start_date=datetime(2023, 12, 1).date(),
+            application_end_date=datetime(2023, 12, 31).date(),
+        )
+        cls.session_application_future_url = reverse(
+            "session_detail", kwargs={"slug": cls.session_application_future.slug}
+        )
 
     def test_session_list(self):
         response = self.client.get(reverse("session_list"))
@@ -202,3 +209,58 @@ class SessionViewTests(TestCase):
         self.assertNotContains(
             response, self.session_application_closed.application_url
         )
+
+    def test_session_detail_future_application_anonymous(self):
+        """An anonymous visitor is asked to sign up to hear when applications open."""
+        response = self.client.get(self.session_application_future_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Sign up to be notified when applications open")
+        self.assertContains(
+            response,
+            f"{reverse('account_signup')}?next={self.session_application_future_url}",
+        )
+        self.assertNotContains(
+            response, self.session_application_future.application_url
+        )
+
+    def test_session_detail_future_application_not_subscribed(self):
+        """A signed-in user who isn't subscribed is sent to their email settings."""
+        user = UserFactory.create(email_confirmed=True)
+        self.client.force_login(user)
+        response = self.client.get(self.session_application_future_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Get notified when applications open")
+        self.assertContains(response, reverse("email_subscriptions"))
+        self.assertNotContains(response, "Sign up to be notified")
+
+    def test_session_detail_future_application_subscribed(self):
+        """A subscribed user is told they will hear about it; no button is shown."""
+        user = UserFactory.create(email_confirmed=True)
+        user.profile.receiving_newsletter = True
+        user.profile.save()
+        self.client.force_login(user)
+        response = self.client.get(self.session_application_future_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "you'll hear when applications open")
+        self.assertNotContains(response, "Get notified when applications open")
+        self.assertNotContains(response, "Sign up to be notified")
+
+    def test_session_detail_open_application_has_no_notify_button(self):
+        url = reverse(
+            "session_detail", kwargs={"slug": self.session_application_open.slug}
+        )
+        response = self.client.get(url)
+        self.assertNotContains(
+            response, "Sign up to be notified when applications open"
+        )
+        self.assertNotContains(response, "Get notified when applications open")
+
+    def test_session_detail_closed_application_has_no_notify_button(self):
+        url = reverse(
+            "session_detail", kwargs={"slug": self.session_application_closed.slug}
+        )
+        response = self.client.get(url)
+        self.assertNotContains(
+            response, "Sign up to be notified when applications open"
+        )
+        self.assertNotContains(response, "Get notified when applications open")
