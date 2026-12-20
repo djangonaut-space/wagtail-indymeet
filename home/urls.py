@@ -1,6 +1,7 @@
 from django.urls import path
 from django.views.generic import TemplateView
 
+from home.mcp import server as team_formation_mcp_server
 from home.views.compare_availability import (
     compare_availability,
     compare_availability_grid,
@@ -45,6 +46,7 @@ urlpatterns = [
         EventDetailView.as_view(),
         name="event_detail",
     ),
+    path("mcp/team-formation/", team_formation_mcp_server, name="team_formation_mcp"),
     path("my-sessions/", UserSessionListView.as_view(), name="user_sessions"),
     path("sessions/", SessionListView.as_view(), name="session_list"),
     path("sessions/<slug:slug>/", SessionDetailView.as_view(), name="session_detail"),

@@ -3,9 +3,16 @@
 from django.test import TestCase
 
 from accounts.factories import UserFactory
+from home import constants
 from home.factories import ProjectFactory, SessionFactory, SurveyFactory, TeamFactory
 from home.forms import BulkTeamAssignmentForm
-from home.models import ProjectPreference, Team, UserSurveyResponse, Waitlist
+from home.models import (
+    ProjectPreference,
+    SessionMembership,
+    Team,
+    UserSurveyResponse,
+    Waitlist,
+)
 
 
 class BulkTeamAssignmentFormTestCase(TestCase):
@@ -114,6 +121,9 @@ class BulkTeamAssignmentFormTestCase(TestCase):
         self.assertIn(
             "Users with no preferences can be assigned to any project", error_message
         )
+        error = form.errors.as_data()["team"][0]
+        self.assertEqual(error.code, "project_preference_mismatch")
+        self.assertEqual(error.params["user_ids"], [self.user1.id])
 
     def test_invalid_assignment_multiple_users_with_conflicts(self):
         """Test error message when multiple users have conflicting preferences."""
@@ -155,3 +165,36 @@ class BulkTeamAssignmentFormTestCase(TestCase):
         self.assertFalse(form.is_valid())
         self.assertIn("user_ids", form.errors)
         self.assertIn("do not exist", form.errors["user_ids"][0])
+
+    def test_rejects_users_who_did_not_apply(self):
+        """Only applicants to the session can be assigned to a team."""
+        non_applicant = UserFactory(username="non_applicant")
+
+        form = BulkTeamAssignmentForm(
+            data={
+                "bulk_assign-user_ids": f"{non_applicant.id}",
+                "bulk_assign-team": self.django_team.id,
+            },
+            session=self.session,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("did not apply", form.errors["user_ids"][0])
+
+    def test_rejects_applicants_with_a_non_djangonaut_role(self):
+        """A captain must not be moved onto a team as if a Djangonaut."""
+        SessionMembership.objects.create(
+            user=self.user1, session=self.session, role=constants.CAPTAIN
+        )
+
+        form = BulkTeamAssignmentForm(
+            data={
+                "bulk_assign-user_ids": f"{self.user1.id}",
+                "bulk_assign-team": self.django_team.id,
+            },
+            session=self.session,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn(str(self.user1.id), form.errors["user_ids"][0])
+        self.assertIn("non-Djangonaut role", form.errors["user_ids"][0])

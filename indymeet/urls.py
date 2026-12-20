@@ -9,6 +9,7 @@ from wagtail.admin.views.account import LoginView as WagtailLoginView
 from wagtail.documents import urls as wagtaildocs_urls
 
 from home.integrations.buttondown.webhook import buttondown_webhook
+from home.views import mcp_oauth
 
 # The admin login forms only ask for a password, which would let a user skip
 # their two-factor code. allauth sends them to the main login instead.
@@ -22,6 +23,10 @@ urlpatterns = [
     path("documents/", include(wagtaildocs_urls)),
     path("accounts/availability/", include("availability.urls")),
     path("accounts/", include("accounts.urls"), name="accounts"),
+    path("mcp/oauth/authorize", mcp_oauth.authorize),
+    path("mcp/oauth/register", mcp_oauth.register),
+    path("mcp/oauth/", include("django_mcpz.oauth.urls")),
+    path("", include("django_mcpz.oauth.wellknown")),
     path("", include("home.urls")),
     path("", include("puput.urls")),
 ]

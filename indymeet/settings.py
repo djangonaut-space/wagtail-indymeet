@@ -32,6 +32,9 @@ else:
         "https://dev.djangonaut.space",
         "https://staging.djangonaut.space",
     ]
+    # Dokku terminates TLS and proxies over HTTP; django_mcpz.oauth needs
+    # request.is_secure() to reflect that.
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTALLED_APPS = [
     "accounts",
@@ -87,6 +90,9 @@ INSTALLED_APPS = [
     "rest_framework",
     "rest_framework_gis",
     "wagtailgeowidget",
+    "django_mcpz",
+    "django_mcpz.bearer_tokens",
+    "django_mcpz.oauth",
 ]
 
 MIDDLEWARE = [
@@ -313,6 +319,11 @@ LOGGING = {
             "level": "INFO",
             "propagate": False,
         },
+        "django_mcpz.calls": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
     },
 }
 
@@ -388,6 +399,10 @@ MFA_RECOVERY_CODES_SHOW_ONCE = True
 # Two-factor authentication is optional, except that staff and superusers need
 # it to use the admin sites. Off in local development.
 TWO_FACTOR_REQUIRED_FOR_STAFF = not DEBUG
+
+# Stops advertising client registration, which home.views.mcp_oauth refuses.
+# Clients identify themselves with a metadata document URL instead.
+MCPZ_OAUTH_DYNAMIC_REGISTRATION = False
 
 # GitHub sign-in is offered only when OAuth app credentials are configured.
 GITHUB_OAUTH_CLIENT_ID = env.str("GITHUB_OAUTH_CLIENT_ID", default="")
