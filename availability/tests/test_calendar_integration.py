@@ -7,6 +7,7 @@ from datetime import timezone as dt_timezone
 import pytest
 import requests
 import responses as rsps
+from django.core.management import call_command
 from django.db import connection as db_connection
 from django.test import override_settings
 from django.urls import reverse
@@ -18,6 +19,7 @@ from availability.factories import CalendarConnectionFactory
 from availability.models import CalendarBusyPeriod, CalendarConnection
 from availability.providers import google, service
 from availability.providers.base import CalendarSyncError
+from availability.tasks import sync_all_calendar_connections
 from tests.timezones import US_EASTERN_TIMEZONE
 
 UTC = dt_timezone.utc
@@ -648,7 +650,7 @@ def test_import_without_connection_reports_error(client):
 
 
 # --------------------------------------------------------------------------- #
-# Connection cleanup
+# Connection cleanup + polling command
 # --------------------------------------------------------------------------- #
 @pytest.mark.django_db
 def test_disconnect_revokes_google_access(client, mocker):
@@ -705,3 +707,56 @@ def test_failed_google_cleanup_does_not_block_deletion(mocker, error):
 
     provider.revoke_access.assert_called_once_with()
     assert not CalendarConnection.objects.filter(pk=conn.pk).exists()
+
+
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+def test_sync_calendars_command_enqueues_and_prunes(mocker):
+    conn = CalendarConnectionFactory.create()
+    old = CalendarBusyPeriod.objects.create(
+        connection=conn,
+        start=datetime(2026, 6, 1, 9, tzinfo=UTC),
+        end=datetime(2026, 6, 1, 10, tzinfo=UTC),
+    )
+    task = mocker.patch("availability.tasks.sync_calendar_connection")
+
+    call_command("sync_calendars")
+
+    task.enqueue.assert_called_once_with(conn.pk)
+    assert not CalendarBusyPeriod.objects.filter(pk=old.pk).exists()
+
+
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+def test_sync_calendars_dry_run_changes_nothing(mocker):
+    conn = CalendarConnectionFactory.create()
+    old = CalendarBusyPeriod.objects.create(
+        connection=conn,
+        start=datetime(2026, 6, 1, 9, tzinfo=UTC),
+        end=datetime(2026, 6, 1, 10, tzinfo=UTC),
+    )
+    task = mocker.patch("availability.tasks.sync_calendar_connection")
+
+    call_command("sync_calendars", "--dry-run")
+
+    task.enqueue.assert_not_called()
+    assert CalendarBusyPeriod.objects.filter(pk=old.pk).exists()
+
+
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+def test_scheduled_sync_task_enqueues_and_prunes(mocker):
+    connections = CalendarConnectionFactory.create_batch(2)
+    old = CalendarBusyPeriod.objects.create(
+        connection=connections[0],
+        start=datetime(2026, 6, 1, 9, tzinfo=UTC),
+        end=datetime(2026, 6, 1, 10, tzinfo=UTC),
+    )
+    task = mocker.patch("availability.tasks.sync_calendar_connection")
+
+    sync_all_calendar_connections.call()
+
+    assert {call.args[0] for call in task.enqueue.call_args_list} == {
+        connection.pk for connection in connections
+    }
+    assert not CalendarBusyPeriod.objects.filter(pk=old.pk).exists()

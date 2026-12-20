@@ -141,12 +141,21 @@ the **next ~30 days** of free/busy, replaces the connection's stored future
 periods, and prunes anything ending more than **7 days** ago. That routine runs
 from:
 
-- **Connect:** a background sync runs as soon as an account is connected.
+- **Polling:** the `sync_all_calendar_connections` cron task enqueues a sync for
+  every connection and prunes old data every 4 hours (see below).
 - **Import:** the button syncs synchronously for immediate results.
 
-A `CalendarSyncError` during a background sync is recorded on
+A `CalendarSyncError` during a background/polling sync is recorded on
 `last_sync_error` and never breaks a page — reads fall back to the last-good
 cached data (or the user's saved availability).
+
+### Scheduling the poll
+
+`availability.tasks.sync_all_calendar_connections` is registered with crontask
+(`@cron("0 */4 * * *")`), so the `scheduler` process runs it with the other
+periodic tasks; the `django-tasks` worker then runs each per-connection sync.
+`python manage.py sync_calendars` does the same work on demand (`--dry-run` to
+preview).
 
 ## User flows
 
@@ -180,4 +189,4 @@ cached data (or the user's saved availability).
 | System check `availability.E001` fails | `CALENDAR_TOKEN_ENCRYPTION_KEY` unset while `GOOGLE_OAUTH_CLIENT_ID` is set. |
 | Import says "reconnect" | Refresh token missing/expired, or Google is unreachable. Check `last_sync_error`, then have the user reconnect. |
 | "Unverified app" warning | App is in testing mode; add the user as a test user or complete verification. |
-| Busy times look stale | Check `last_sync_error`/`last_synced_at` in the admin. Ensure the `django-tasks` worker is running. |
+| Busy times look stale | Check `last_sync_error`/`last_synced_at` in the admin. Ensure the `django-tasks` worker and the `scheduler` (crontask) are running. |

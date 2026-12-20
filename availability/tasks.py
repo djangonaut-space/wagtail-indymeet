@@ -2,6 +2,7 @@
 
 import logging
 
+from crontask import cron
 from django_tasks import task
 
 from availability.models import CalendarConnection
@@ -31,3 +32,28 @@ def sync_calendar_connection(connection_id: int) -> None:
         logger.warning(
             "Calendar sync failed for connection %s", connection_id, exc_info=True
         )
+
+
+def enqueue_all_connection_syncs() -> int:
+    """Enqueue a background sync for every calendar connection.
+
+    Returns:
+        The number of connections enqueued.
+    """
+    connection_ids = list(CalendarConnection.objects.values_list("pk", flat=True))
+    for connection_id in connection_ids:
+        sync_calendar_connection.enqueue(connection_id)
+    return len(connection_ids)
+
+
+@cron("0 */4 * * *")
+@task()
+def sync_all_calendar_connections() -> None:
+    """Poll every connection and prune old busy data."""
+    count = enqueue_all_connection_syncs()
+    pruned = service.prune_busy_periods()
+    logger.info(
+        "Enqueued sync for %s calendar connection(s); pruned %s busy period(s).",
+        count,
+        pruned,
+    )
