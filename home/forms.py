@@ -25,6 +25,8 @@ from accounts.fields import GitHubUsernameField
 from accounts.models import CustomUser
 from accounts.models import DiscordMember
 from accounts.models import UserProfile
+from availability.formatting import format_slots_as_ranges
+from availability.overlap import calculate_overlap
 from home import constants
 from home.models import (
     Interview,
@@ -42,11 +44,6 @@ from home.models import TypeField
 from home.models import UserQuestionResponse
 from home.models import UserSurveyResponse
 from home.fields import PreferenceField
-from home.availability import (
-    calculate_overlap,
-    calculate_team_overlap,
-    format_slots_as_ranges,
-)
 from home.services.survey_csv import single_scorer_csv, survey_responses_csv
 from home.validators import RatingValidator
 from home.widgets import CheckboxSelectMultipleSurvey

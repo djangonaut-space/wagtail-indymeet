@@ -9,7 +9,7 @@ from django.shortcuts import render
 
 from accounts.models import CustomUser
 from availability.constants import DEFAULT_AVAILABILITY_TIMEZONE
-from home.availability import get_user_slots
+from availability.overlap import get_user_slots
 from home.models import Session, SessionMembership
 from availability.slots import Slot
 from home.widgets import TomSelectMultipleWidget

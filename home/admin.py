@@ -33,6 +33,7 @@ from github import GithubException
 from import_export import fields, resources
 from import_export.admin import ExportMixin
 
+from availability.overlap import AvailabilityWindow
 from home import constants
 from home.integrations.discord.service import discord_enabled, resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
@@ -47,7 +48,7 @@ from home.templatetags.email_tags import time_is_link
 from indymeet.admin import DescriptiveSearchMixin
 
 from . import preview_email, tasks
-from .availability import AvailabilityWindow, find_best_one_hour_windows_with_roles
+from .team_availability import find_best_one_hour_windows_with_roles
 from .forms import (
     CollectStatsForm,
     SessionAddForm,

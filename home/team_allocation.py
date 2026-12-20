@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from django.db.models import Prefetch
 
-from home.availability import count_one_hour_block_values, get_user_slot_values
+from availability.overlap import count_one_hour_block_values, get_user_slot_values
 from home.models import SessionMembership, Team, UserSurveyResponse, ProjectPreference
 
 if TYPE_CHECKING:

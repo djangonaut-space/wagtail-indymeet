@@ -20,6 +20,7 @@ from django.db.models.query import QuerySet
 from django.utils import timezone
 
 from availability.models import UserAvailability
+from availability.overlap import get_user_slots
 from availability.slots import Slot
 from home import constants
 
@@ -491,8 +492,6 @@ class UserSurveyResponseQuerySet(QuerySet):
         Args:
             team: Team instance whose navigators to check overlap with
         """
-
-        from home.availability import get_user_slots
         from home.models import SessionMembership
 
         navigator_memberships = (
@@ -517,7 +516,6 @@ class UserSurveyResponseQuerySet(QuerySet):
             team: Team instance whose captain to check overlap with
         """
 
-        from home.availability import get_user_slots
         from home.models import SessionMembership
 
         captain_memberships = (

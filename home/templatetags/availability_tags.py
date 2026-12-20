@@ -3,7 +3,8 @@
 from django import template
 from django.urls import reverse
 
-from home.availability import AvailabilityWindow, format_slots_as_ranges
+from availability.formatting import format_slots_as_ranges
+from availability.overlap import AvailabilityWindow
 
 register = template.Library()
 

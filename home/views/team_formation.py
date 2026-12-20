@@ -20,15 +20,13 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from availability.constants import DEFAULT_AVAILABILITY_TIMEZONE
+from availability.formatting import format_availability_by_day
+from availability.overlap import get_user_slots
 from home.dataclasses import ApplicantData, DjangonautDetail, TeamStatistics
 from home.filters import ApplicantFilterSet
 from home.forms import BulkTeamAssignmentForm, BulkWaitlistForm, OverlapAnalysisForm
 from home.models import Session, SessionMembership, Team, UserSurveyResponse, Waitlist
-from home.availability import (
-    calculate_team_overlap,
-    format_availability_by_day,
-    get_user_slots,
-)
+from home.team_availability import calculate_team_overlap
 
 
 @permission_required("home.form_team")

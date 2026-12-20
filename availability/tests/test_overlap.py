@@ -5,19 +5,20 @@ import time_machine
 
 from accounts.factories import UserFactory
 from availability.factories import UserAvailabilityFactory
+from availability.overlap import (
+    AvailabilityWindow,
+    calculate_overlap,
+    calculate_user_overlap,
+    count_one_hour_block_values,
+    count_one_hour_blocks,
+    find_best_one_hour_windows,
+    get_user_slot_values,
+    get_user_slots,
+)
 from availability.slots import Slot
 from tests.timezones import (
     CENTRAL_EUROPEAN_TIMEZONE,
     US_EASTERN_TIMEZONE,
-)
-from home.availability import (
-    calculate_overlap,
-    calculate_team_overlap,
-    count_one_hour_block_values,
-    count_one_hour_blocks,
-    format_slots_as_ranges,
-    get_user_slot_values,
-    get_user_slots,
 )
 
 
@@ -66,6 +67,9 @@ class AvailabilityUtilsTestCase(TestCase):
 
         # Empty slots
         self.assertEqual(count_one_hour_blocks([]), 0)
+
+        # Gap before a consecutive pair
+        self.assertEqual(count_one_hour_blocks(utc_slots(10.0, 11.0, 11.5)), 1)
 
     def test_count_one_hour_block_values(self):
         """Blocks are counted from unordered values without overlapping."""
@@ -155,6 +159,9 @@ class AvailabilityUtilsTestCase(TestCase):
         slots, hours = calculate_overlap([self.user1, self.user3])
         self.assertEqual(hours, 0)  # No overlap because user3 has no availability
 
+        # No users
+        self.assertEqual(calculate_overlap([]), ([], 0))
+
     def test_calculate_overlap_uses_user_timezones(self):
         """Mixed-timezone users overlap by derived UTC slots."""
         ny_user = UserFactory(username="ny_overlap", email="ny-overlap@example.com")
@@ -178,46 +185,29 @@ class AvailabilityUtilsTestCase(TestCase):
         self.assertEqual([slot.slot_utc for slot in slots], [37.0, 37.5])
         self.assertEqual(hours, 1)
 
-    def test_calculate_team_overlap(self):
-        """Test team overlap calculation."""
-        # Create a captain with different availability
-        captain = UserFactory(username="captain", email="captain@example.com")
-        # Captain: Monday 11:00-14:00 (6 slots = 3 hours)
-        UserAvailabilityFactory(
-            user=captain, slots=[35.0 + (i * 0.5) for i in range(6)]
+    def test_calculate_user_overlap(self):
+        """Test the two-user convenience wrapper around calculate_overlap."""
+        slots = calculate_user_overlap(self.user1, self.user2)
+        self.assertEqual(len(slots), 6)
+
+    def test_find_best_one_hour_windows(self):
+        """Test ranking one-hour windows by how many users are available."""
+        windows = find_best_one_hour_windows([self.user1, self.user2], top_n=2)
+        self.assertEqual(len(windows), 2)
+        self.assertTrue(all(window.total_available == 2 for window in windows))
+        self.assertIn("Mon", windows[0].formatted_time)
+
+    def test_availability_window_properties(self):
+        """Test the AvailabilityWindow dataclass' derived properties."""
+        window = AvailabilityWindow(
+            slot_range=tuple(utc_slots(34.0, 34.5)),  # Monday 10:00-11:00
+            formatted_time="Mon 10:00 AM - 11:00 AM",
+            available_users=[self.user1, self.user2],
+            unavailable_users=[self.user3],
+            role_counts={"Captain": 1, "Navigator": 0},
         )
 
-        result = calculate_team_overlap(
-            navigator_users=[self.user1],
-            captain_user=captain,
-            djangonaut_users=[self.user2],
-        )
-
-        # Navigator + djangonauts overlap (user1 + user2)
-        self.assertEqual(result["navigator_meeting_hours"], 3)
-        # user1 and user2 overlap is 3 hours, which is < 5 hours required
-        self.assertFalse(result["is_valid"])
-
-        # Check captain meetings
-        self.assertEqual(len(result["captain_meetings"]), 1)
-        # Captain 1-on-1 with user2
-
-    def test_format_slots_as_ranges(self):
-        """Test formatting slots as time ranges."""
-        # Consecutive slots
-        ranges = format_slots_as_ranges(utc_slots(10.0, 10.5, 11.0, 11.5))
-        self.assertEqual(len(ranges), 1)
-        self.assertIn("Sun", ranges[0])
-
-        # Non-consecutive slots
-        ranges = format_slots_as_ranges(utc_slots(10.0, 10.5, 12.0, 12.5))
-        self.assertEqual(len(ranges), 2)
-
-        # Empty slots
-        ranges = format_slots_as_ranges([])
-        self.assertEqual(ranges, [])
-
-        # UTC slots displayed in a named timezone.
-        with time_machine.travel("2024-06-17", tick=False):
-            ranges = format_slots_as_ranges(utc_slots(37.0, 37.5), US_EASTERN_TIMEZONE)
-        self.assertEqual(ranges, ["Mon 9:00 AM - 10:00 AM"])
+        self.assertEqual(window.total_available, 2)
+        self.assertEqual(window.role_summary, "Captain: 1")
+        self.assertEqual(window.unavailable_member_ids, [self.user3.id])
+        self.assertEqual(window.start_datetime.weekday(), 0)  # Monday
