@@ -1,7 +1,7 @@
 """High-level calendar busy-time helpers used by views and background tasks."""
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.utils import timezone
@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 SYNC_HORIZON = timedelta(days=30)
 # Busy periods ending more than this far in the past are pruned.
 RETENTION = timedelta(days=7)
+# A connection is stale (eligible for refresh) once its last sync is older than this.
+SYNC_STALE_AFTER = timedelta(hours=6)
 
 
 def get_provider(connection: CalendarConnection) -> CalendarProvider:
@@ -77,6 +79,26 @@ def connection_busy_slots(connection: CalendarConnection) -> set[float]:
     periods = connection.busy_periods.overlapping(window_start, window_end)
     intervals = [(period.start, period.end) for period in periods]
     return intervals_to_slots(intervals, week_start, window_start)
+
+
+def users_busy_slots(users) -> dict[int, set[float]]:
+    """Union of cached busy slots across all connections, for many users in one query."""
+    window_start, window_end, week_start = current_week_window()
+    busy_by_user: dict[int, set[float]] = {user.id: set() for user in users}
+
+    intervals_by_user: dict[int, list[tuple[datetime, datetime]]] = {}
+    periods = (
+        CalendarBusyPeriod.objects.for_users(users)
+        .overlapping(window_start, window_end)
+        .values_list("connection__user_id", "start", "end")
+    )
+    for user_id, start, end in periods:
+        intervals_by_user.setdefault(user_id, []).append((start, end))
+
+    for user_id, intervals in intervals_by_user.items():
+        busy_by_user[user_id] = intervals_to_slots(intervals, week_start, window_start)
+
+    return busy_by_user
 
 
 def prune_busy_periods() -> int:

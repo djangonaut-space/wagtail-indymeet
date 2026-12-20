@@ -232,6 +232,26 @@ def test_get_busy_intervals_raises_on_freebusy_error():
 
 
 # --------------------------------------------------------------------------- #
+# Service layer
+# --------------------------------------------------------------------------- #
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+def test_users_busy_slots_unions_across_connections():
+    user_a = UserFactory.create()
+    user_b = UserFactory.create()
+    conn_a = CalendarConnectionFactory.create(user=user_a)
+    CalendarBusyPeriod.objects.create(
+        connection=conn_a,
+        start=datetime(2026, 7, 8, 14, tzinfo=UTC),
+        end=datetime(2026, 7, 8, 15, tzinfo=UTC),
+    )
+
+    result = service.users_busy_slots([user_a, user_b])
+
+    assert result == {user_a.id: {86.0, 86.5}, user_b.id: set()}
+
+
+# --------------------------------------------------------------------------- #
 # Sync + cached busy periods
 # --------------------------------------------------------------------------- #
 @time_machine.travel("2026-07-08 12:00:00", tick=False)  # Wednesday

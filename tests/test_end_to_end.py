@@ -10,7 +10,7 @@ It can be helpful to run them specifically locally:
 
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 from dataclasses import dataclass
 from logging import getLogger
@@ -18,11 +18,14 @@ from logging import getLogger
 import factory
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 from playwright.sync_api import expect, BrowserContext
 from playwright.sync_api import Page
 
 from accounts.factories import EmailAddressFactory, UserFactory
+from availability.calendar_week import current_week_window
 from availability.factories import CalendarConnectionFactory, UserAvailabilityFactory
+from availability.models import CalendarBusyPeriod, UserAvailability
 from accounts.models import CustomUser
 from home import constants
 from home.factories import (
@@ -1262,6 +1265,32 @@ class TestCompareAvailability:
         self.assert_click_pins_slot(page)
         self.assert_click_same_cell_unpins(page)
         self.assert_unpin_button_clears_fixed_slot(page)
+
+    def test_subtract_calendars_toggle(self, page: Page, setup_compare_data):
+        """Busy times are only subtracted while the toggle is on."""
+        data = setup_compare_data
+        saturday_night = 167.5
+        UserAvailability.objects.update(slots=[saturday_night], slots_timezone="UTC")
+        _, week_end, _ = current_week_window()
+        connection = CalendarConnectionFactory.create(
+            user=data["user_a"], last_synced_at=timezone.now()
+        )
+        CalendarBusyPeriod.objects.create(
+            connection=connection, start=week_end - timedelta(minutes=30), end=week_end
+        )
+        both_available = page.locator('td.time-slot[title*="2/2"]')
+        one_available = page.locator('td.time-slot[title*="1/2"]')
+
+        self.login_as_organizer(page, data["organizer"])
+        self.navigate_to_compare_page(page, [data["user_a"].id, data["user_b"].id])
+        expect(both_available).to_have_count(1)
+
+        page.get_by_label("Subtract connected calendars").check()
+        expect(one_available).to_have_count(1)
+        expect(both_available).to_have_count(0)
+
+        page.get_by_label("Subtract connected calendars").uncheck()
+        expect(both_available).to_have_count(1)
 
 
 class TestHomePageAboutMenu:

@@ -3,6 +3,7 @@
 import logging
 
 from crontask import cron
+from django.utils import timezone
 from django_tasks import task
 
 from availability.models import CalendarConnection
@@ -57,3 +58,10 @@ def sync_all_calendar_connections() -> None:
         count,
         pruned,
     )
+
+
+def refresh_stale_connections_bulk(users) -> None:
+    """Enqueue background syncs for stale connections across many users at once."""
+    cutoff = timezone.now() - service.SYNC_STALE_AFTER
+    for connection in CalendarConnection.objects.for_users(users).stale(cutoff):
+        sync_calendar_connection.enqueue(connection.pk)
