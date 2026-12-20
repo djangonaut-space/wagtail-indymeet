@@ -14,7 +14,7 @@ DISCORD_BOT_TOKEN = ""
 DISCORD_GUILD_ID = ""
 
 # A fixed, valid Fernet key so encrypted calendar fields work without env config.
-CALENDAR_TOKEN_ENCRYPTION_KEY = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+CALENDAR_TOKEN_ENCRYPTION_KEY = ["MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="]
 
 # Integrations stay off unless a test turns them on, whatever the local
 # environment configures, so tests never call the real services.

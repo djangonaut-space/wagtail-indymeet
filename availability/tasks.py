@@ -22,6 +22,8 @@ def sync_calendar_connection(connection_id: int) -> None:
         connection = CalendarConnection.objects.get(pk=connection_id)
     except CalendarConnection.DoesNotExist:
         return
+    if not connection.is_fully_set_up:
+        return
 
     try:
         service.sync_connection(connection)

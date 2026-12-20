@@ -29,15 +29,17 @@ class Migration(migrations.Migration):
                     models.CharField(blank=True, default="", max_length=254),
                 ),
                 (
-                    "access_token",
-                    availability.fields.EncryptedTextField(blank=True, default=""),
-                ),
-                (
                     "refresh_token",
                     availability.fields.EncryptedTextField(blank=True, default=""),
                 ),
-                ("token_expiry", models.DateTimeField(blank=True, null=True)),
-                ("scopes", models.TextField(blank=True, default="")),
+                (
+                    "scopes",
+                    models.TextField(
+                        blank=True,
+                        default="",
+                        help_text="Space-separated scopes the user granted.",
+                    ),
+                ),
                 ("last_synced_at", models.DateTimeField(blank=True, null=True)),
                 (
                     "last_sync_attempted_at",

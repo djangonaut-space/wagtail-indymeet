@@ -1,9 +1,4 @@
-"""Google Calendar provider using OAuth 2.0 + the free/busy API.
-
-Busy times come from ``calendar.freebusy``: we learn only *when* a user is busy,
-never event titles or details, and persist only start/end intervals. Uses raw
-``requests`` calls like the Zoom/Discord integrations.
-"""
+"""Google Calendar provider using OAuth 2.0 + the free/busy API."""
 
 import logging
 from datetime import datetime, timedelta
@@ -13,10 +8,9 @@ from urllib.parse import urlencode
 import requests
 from django.conf import settings
 from django.utils import timezone
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from availability.providers.base import CalendarProvider, CalendarSyncError
+from home.integrations.session import ApiSession
 
 logger = logging.getLogger(__name__)
 
@@ -26,27 +20,17 @@ USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
-SCOPES = [
-    "openid",
-    "email",
-    "https://www.googleapis.com/auth/calendar.freebusy",
-]
-
-# Refresh a little before actual expiry to avoid racing the boundary.
-TOKEN_EXPIRY_SKEW = timedelta(seconds=60)
-REQUEST_TIMEOUT = 10
+FREEBUSY_SCOPE = "https://www.googleapis.com/auth/calendar.freebusy"
+SCOPES = ["openid", "email", FREEBUSY_SCOPE]
 
 
-def _session() -> requests.Session:
-    retry = Retry(
-        total=3,
-        backoff_factor=0.5,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["GET", "POST"],
-    )
-    session = requests.Session()
-    session.mount("https://", HTTPAdapter(max_retries=retry))
-    return session
+def _request(method: str, url: str, **kwargs) -> requests.Response:
+    """Call Google, reporting network failures as :class:`CalendarSyncError`."""
+    try:
+        with ApiSession() as session:
+            return session.request(method, url, **kwargs)
+    except requests.RequestException as exc:
+        raise CalendarSyncError(f"Google request failed: {exc}") from exc
 
 
 def is_configured() -> bool:
@@ -71,7 +55,8 @@ def build_authorization_url(state: str, redirect_uri: str) -> str:
 
 def exchange_code(code: str, redirect_uri: str) -> dict:
     """Exchange an authorization code for tokens. Returns the token payload."""
-    response = _session().post(
+    response = _request(
+        "POST",
         TOKEN_URL,
         data={
             "code": code,
@@ -80,7 +65,6 @@ def exchange_code(code: str, redirect_uri: str) -> dict:
             "redirect_uri": redirect_uri,
             "grant_type": "authorization_code",
         },
-        timeout=REQUEST_TIMEOUT,
     )
     if not response.ok:
         raise CalendarSyncError(
@@ -92,32 +76,34 @@ def exchange_code(code: str, redirect_uri: str) -> dict:
 def fetch_account_email(access_token: str) -> str:
     """Look up the connected account's email for display (best-effort)."""
     try:
-        response = _session().get(
-            USERINFO_URL,
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=REQUEST_TIMEOUT,
+        response = _request(
+            "GET", USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"}
         )
-        if response.ok:
-            return response.json().get("email", "")
-    except requests.RequestException:
+    except CalendarSyncError:
         logger.warning("Failed to fetch Google account email", exc_info=True)
-    return ""
+        return ""
+    if not response.ok:
+        logger.warning(
+            "Failed to fetch Google account email (%s): %s",
+            response.status_code,
+            response.text,
+        )
+        return ""
+    return response.json().get("email", "")
 
 
 class GoogleCalendarProvider(CalendarProvider):
     """Reads busy intervals from a user's primary Google calendar."""
 
+    def __init__(self, connection) -> None:
+        super().__init__(connection)
+        self._token: str | None = None
+
     def _access_token(self) -> str:
-        """Return a valid access token, refreshing it if necessary."""
-        connection = self.connection
-        expiry = connection.token_expiry
-        if (
-            connection.access_token
-            and expiry
-            and expiry - TOKEN_EXPIRY_SKEW > timezone.now()
-        ):
-            return connection.access_token
-        return self._refresh_access_token()
+        """Get a short-lived access token, once per provider instance."""
+        if self._token is None:
+            self._token = self._refresh_access_token()
+        return self._token
 
     def _refresh_access_token(self) -> str:
         connection = self.connection
@@ -125,7 +111,8 @@ class GoogleCalendarProvider(CalendarProvider):
             raise CalendarSyncError(
                 "No refresh token available; the calendar must be reconnected."
             )
-        response = _session().post(
+        response = _request(
+            "POST",
             TOKEN_URL,
             data={
                 "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
@@ -133,24 +120,18 @@ class GoogleCalendarProvider(CalendarProvider):
                 "refresh_token": connection.refresh_token,
                 "grant_type": "refresh_token",
             },
-            timeout=REQUEST_TIMEOUT,
         )
         if not response.ok:
             raise CalendarSyncError(
                 f"Google token refresh failed ({response.status_code})."
             )
-        payload = response.json()
-        connection.access_token = payload["access_token"]
-        connection.token_expiry = timezone.now() + timedelta(
-            seconds=int(payload.get("expires_in", 3600))
-        )
-        connection.save(update_fields=["access_token", "token_expiry", "updated_at"])
-        return connection.access_token
+        return response.json()["access_token"]
 
     def get_busy_intervals(
         self, start: datetime, end: datetime
     ) -> list[tuple[datetime, datetime]]:
-        response = _session().post(
+        response = _request(
+            "POST",
             FREEBUSY_URL,
             headers={"Authorization": f"Bearer {self._access_token()}"},
             json={
@@ -158,7 +139,6 @@ class GoogleCalendarProvider(CalendarProvider):
                 "timeMax": end.astimezone(dt_timezone.utc).isoformat(),
                 "items": [{"id": "primary"}],
             },
-            timeout=REQUEST_TIMEOUT,
         )
         if not response.ok:
             raise CalendarSyncError(
@@ -182,12 +162,10 @@ class GoogleCalendarProvider(CalendarProvider):
         the grant is already gone (e.g. the user removed it themselves), which
         is treated as success.
         """
-        token = self.connection.refresh_token or self.connection.access_token
+        token = self.connection.refresh_token
         if not token:
             return
-        response = _session().post(
-            REVOKE_URL, data={"token": token}, timeout=REQUEST_TIMEOUT
-        )
+        response = _request("POST", REVOKE_URL, data={"token": token})
         if response.ok:
             return
         if response.status_code == 400 and _error_code(response) == "invalid_token":

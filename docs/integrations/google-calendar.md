@@ -72,7 +72,7 @@ button is hidden).
 |---|---|
 | `GOOGLE_OAUTH_CLIENT_ID` | OAuth client ID from Google Cloud Credentials |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | OAuth client secret |
-| `CALENDAR_TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt stored tokens (see below) |
+| `CALENDAR_TOKEN_ENCRYPTION_KEY` | Comma-separated Fernet keys used to encrypt stored tokens, newest first (see below) |
 
 ### Token encryption key
 
@@ -87,10 +87,17 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 - It's required once `GOOGLE_OAUTH_CLIENT_ID` is set: the `availability.E001`
   system check fails without it. Leave both unset to run without the
   integration. Tests use a fixed key from `indymeet/test_settings.py`.
-- **Rotation:** there is no re-encryption step. Rotating the key makes existing
-  stored tokens unreadable; affected users simply reconnect (the flow tolerates
-  a failed refresh and prompts a reconnect). If you rotate, expect users to
-  reconnect their calendars.
+
+To rotate the key without users having to reconnect:
+
+1. Put the new key first and keep the old one:
+   `CALENDAR_TOKEN_ENCRYPTION_KEY=<new key>,<old key>`. New values are encrypted
+   with the first key, and every listed key can decrypt. Restart the app, the
+   worker and the scheduler.
+2. Run `python manage.py rotate_calendar_tokens` to re-encrypt the stored tokens
+   with the new key.
+3. Once it succeeds, remove the old key. Removing it any earlier makes the
+   remaining tokens unreadable.
 
 ## Data model
 
@@ -100,9 +107,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | Field | Notes |
 |---|---|
 | `account_label` | Google account email; identifies the connection and shown in the UI |
-| `access_token` / `refresh_token` | **Encrypted**; access token auto-refreshed |
-| `token_expiry` | When the access token expires |
-| `scopes` | Granted scopes |
+| `refresh_token` | **Encrypted**. Each sync exchanges it for a short-lived access token, which isn't stored |
+| `scopes` | Scopes the user granted; decides whether the connection is fully set up |
 | `last_synced_at` | Last **successful** sync |
 | `last_sync_attempted_at` | Last sync attempt (success or failure) |
 | `synced_until` | How far into the future cached busy periods reach (~30 days) |
@@ -146,8 +152,11 @@ cached data (or the user's saved availability).
 
 - **Connect:** availability page → *Connect Google Calendar* → Google consent →
   redirected back; a `CalendarConnection` is created/updated.
+- **Partial consent:** Google lets users untick individual permissions. The
+  connection is kept but shown as *Not fully set up*, with a *Finish setup* link
+  that asks for consent again. It isn't synced without the free/busy permission.
 - **Import:** availability page → *Import busy times* → conflicting cells are
-  deselected client-side; the user reviews and presses **Save** to persist.
+  deselected in the grid; the user reviews and presses **Save** to persist.
   Nothing is saved automatically.
 - **Disconnect:** availability page → *Disconnect* → Google's OAuth grant is
   revoked (so the app disappears from the user's
@@ -169,6 +178,6 @@ cached data (or the user's saved availability).
 | "Connect Google Calendar" not shown | `GOOGLE_OAUTH_CLIENT_ID`/`SECRET` unset. |
 | `redirect_uri_mismatch` from Google | Redirect URI not registered, or `BASE_URL` differs (scheme/host/trailing slash). |
 | System check `availability.E001` fails | `CALENDAR_TOKEN_ENCRYPTION_KEY` unset while `GOOGLE_OAUTH_CLIENT_ID` is set. |
-| Import says "reconnect" | Refresh token missing/expired, or the encryption key changed. User reconnects. |
+| Import says "reconnect" | Refresh token missing/expired, or Google is unreachable. Check `last_sync_error`, then have the user reconnect. |
 | "Unverified app" warning | App is in testing mode; add the user as a test user or complete verification. |
 | Busy times look stale | Check `last_sync_error`/`last_synced_at` in the admin. Ensure the `django-tasks` worker is running. |

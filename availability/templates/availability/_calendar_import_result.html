@@ -1,0 +1,19 @@
+{% load i18n %}
+{% if error %}
+<span class="text-red-600">{{ error }}</span>
+{% else %}
+{{ conflicts|json_script:"calendar-conflicts" }}
+<span class="text-green-700">
+    {% if conflicts %}
+        {% blocktranslate trimmed count total=conflicts|length with week=week_label %}
+            {{ total }} conflicting slot deselected for {{ week }}. Review, then Save to keep the changes.
+        {% plural %}
+            {{ total }} conflicting slots deselected for {{ week }}. Review, then Save to keep the changes.
+        {% endblocktranslate %}
+    {% else %}
+        {% blocktranslate trimmed with week=week_label %}
+            No conflicts found for {{ week }}.
+        {% endblocktranslate %}
+    {% endif %}
+</span>
+{% endif %}

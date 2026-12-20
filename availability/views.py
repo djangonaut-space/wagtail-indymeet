@@ -1,20 +1,23 @@
+import logging
 import secrets
 from datetime import timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from functools import partial
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpRequest, HttpResponse, JsonResponse
-from django.shortcuts import redirect
+from django.db import transaction
+from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
 from django.views.generic.edit import UpdateView
 
 from availability import constants
-from availability.forms import UserAvailabilityForm
+from availability.forms import CalendarImportForm, UserAvailabilityForm
 from availability.models import CalendarConnection, UserAvailability
 from availability.providers import google, service
 from availability.providers.base import CalendarSyncError
@@ -22,22 +25,16 @@ from availability.providers.service import connection_busy_slots
 from availability.calendar_week import current_week_window, utc_slots_to_timezone
 from availability.tasks import sync_calendar_connection
 
+logger = logging.getLogger(__name__)
+
 OAUTH_STATE_SESSION_KEY = "google_calendar_oauth_state"
 
 
 def _window_label(now=None) -> str:
     """Human label for the concrete week import/overlay uses (e.g. 'Jul 10 – Jul 12')."""
-    window_start, window_end, _ = current_week_window(now)
+    window_start, window_end, _week_start = current_week_window(now)
     last_day = window_end - timedelta(days=1)
     return f"{window_start:%b %-d} – {last_day:%b %-d}"
-
-
-def _saved_slots_timezone(user) -> str:
-    """The timezone the user's saved availability is expressed in."""
-    availability = UserAvailability.objects.filter(user=user).first()
-    if availability is None:
-        return constants.DEFAULT_AVAILABILITY_TIMEZONE
-    return availability.slots_timezone
 
 
 def _google_redirect_uri() -> str:
@@ -111,6 +108,7 @@ def google_calendar_callback(request: HttpRequest) -> HttpResponse:
     try:
         tokens = google.exchange_code(code, _google_redirect_uri())
     except CalendarSyncError:
+        logger.warning("Connecting a Google Calendar failed", exc_info=True)
         messages.error(
             request, "Connecting your Google Calendar failed. Please try again."
         )
@@ -118,22 +116,20 @@ def google_calendar_callback(request: HttpRequest) -> HttpResponse:
 
     access_token = tokens.get("access_token", "")
     email = google.fetch_account_email(access_token) if access_token else ""
-    expiry = timezone.now() + timedelta(seconds=int(tokens.get("expires_in", 3600)))
 
     # The account email uniquely identifies the connection for this user, so
     # re-authorizing the same account refreshes its tokens rather than creating
     # a duplicate; a different account adds a new connection.
     defaults = {
-        "access_token": access_token,
-        "token_expiry": expiry,
-        "scopes": tokens.get("scope", ""),
+        # OAuth lets the response omit the scopes when all of them were granted.
+        "scopes": tokens.get("scope", " ".join(google.SCOPES)),
     }
     # Google only returns a refresh token on the first consent; keep the existing
     # one if this re-auth didn't include a fresh one.
     if tokens.get("refresh_token"):
         defaults["refresh_token"] = tokens["refresh_token"]
 
-    connection, _ = CalendarConnection.objects.update_or_create(
+    connection, _created = CalendarConnection.objects.update_or_create(
         user=request.user,
         account_label=email,
         defaults=defaults,
@@ -141,12 +137,19 @@ def google_calendar_callback(request: HttpRequest) -> HttpResponse:
 
     # Pull an initial month of busy times in the background so the connection
     # is usable shortly after.
-    sync_calendar_connection.enqueue(connection.pk)
+    transaction.on_commit(partial(sync_calendar_connection.enqueue, connection.pk))
 
-    messages.success(
-        request,
-        f"Connected Google Calendar{f' ({email})' if email else ''}.",
-    )
+    if connection.is_fully_set_up:
+        messages.success(
+            request,
+            f"Connected Google Calendar{f' ({email})' if email else ''}.",
+        )
+    else:
+        messages.warning(
+            request,
+            "Your Google Calendar isn't fully set up because we weren't allowed "
+            "to see when you're busy. Please finish setting it up below.",
+        )
     return redirect("availability")
 
 
@@ -166,24 +169,30 @@ def calendar_disconnect(request: HttpRequest, pk: int) -> HttpResponse:
 
 @login_required
 @require_POST
-def calendar_import(request: HttpRequest) -> JsonResponse:
-    """Return busy recurring-week slots (current week, from today) across all connections.
+def calendar_import(request: HttpRequest) -> HttpResponse:
+    """Render the selected slots that conflict with this week's calendar events.
 
-    Slots are wall-clock grid cells in the ``timezone`` POSTed by the page (the
-    timezone currently selected on the form, which may not be saved yet), so
-    the frontend can compare them directly against the cells it renders.
+    Errors are rendered with a 200 because htmx only swaps successful responses.
     """
+    template_name = "availability/_calendar_import_result.html"
+    form = CalendarImportForm(request.POST)
+    if not form.is_valid():
+        return HttpResponseBadRequest()
+
     connections = list(request.user.calendar_connections.all())
     if not connections:
-        return JsonResponse(
-            {"ok": False, "error": "No Google Calendar is connected."}, status=400
+        return render(
+            request, template_name, {"error": _("No Google Calendar is connected.")}
         )
-
-    timezone_name = request.POST.get("timezone") or _saved_slots_timezone(request.user)
-    try:
-        ZoneInfo(timezone_name)
-    except (ZoneInfoNotFoundError, ValueError):
-        return JsonResponse({"ok": False, "error": "Unknown timezone."}, status=400)
+    connections = [
+        connection for connection in connections if connection.is_fully_set_up
+    ]
+    if not connections:
+        return render(
+            request,
+            template_name,
+            {"error": _("Finish setting up your Google Calendar before importing.")},
+        )
 
     # Import is an explicit user action, so refresh the cache synchronously to
     # give immediate, up-to-date results before reading the stored busy slots.
@@ -192,20 +201,23 @@ def calendar_import(request: HttpRequest) -> JsonResponse:
         try:
             service.sync_connection(connection)
         except CalendarSyncError:
-            return JsonResponse(
+            return render(
+                request,
+                template_name,
                 {
-                    "ok": False,
-                    "error": "Could not read your Google Calendar. Please reconnect it.",
+                    "error": _(
+                        "Could not read your Google Calendar. Please reconnect it."
+                    )
                 },
-                status=502,
             )
         busy_slots |= connection_busy_slots(connection)
 
-    return JsonResponse(
+    busy_cells = utc_slots_to_timezone(busy_slots, form.cleaned_data["timezone"])
+    return render(
+        request,
+        template_name,
         {
-            "ok": True,
-            "provider": "Google Calendar",
-            "window_label": _window_label(),
-            "busy_slots": sorted(utc_slots_to_timezone(busy_slots, timezone_name)),
-        }
+            "conflicts": sorted(busy_cells.intersection(form.cleaned_data["slots"])),
+            "week_label": _window_label(),
+        },
     )

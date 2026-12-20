@@ -459,16 +459,9 @@ GITHUB_TOKEN = env.str("GITHUB_TOKEN", default="")
 # ---------------------------------------------------------------------------
 # Calendar integrations (Google Calendar)
 # ---------------------------------------------------------------------------
-# Google OAuth 2.0 credentials for the per-user calendar connection. Set both
-# to enable the "Connect Google Calendar" flow; leave unset to hide it.
-# See docs/integrations/google-calendar.md for setup and verification.
 GOOGLE_OAUTH_CLIENT_ID = env.str("GOOGLE_OAUTH_CLIENT_ID", default="")
 GOOGLE_OAUTH_CLIENT_SECRET = env.str("GOOGLE_OAUTH_CLIENT_SECRET", default="")
-
-# Fernet key used to encrypt calendar credentials at rest. Generate with:
-#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-# Required once GOOGLE_OAUTH_CLIENT_ID is set (enforced by availability.E001).
-CALENDAR_TOKEN_ENCRYPTION_KEY = env.str("CALENDAR_TOKEN_ENCRYPTION_KEY", default="")
+CALENDAR_TOKEN_ENCRYPTION_KEY = env.list("CALENDAR_TOKEN_ENCRYPTION_KEY", default=[])
 
 # When running load tests, it's helpful to remove some functionality
 # such as confirmation emails, and allauth's rate limits since the tests sign

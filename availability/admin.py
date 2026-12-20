@@ -41,7 +41,13 @@ class CalendarConnectionAdmin(admin.ModelAdmin):
     tokens and secret URLs are never rendered in the UI.
     """
 
-    list_display = ("user", "account_label", "last_synced_at", "updated_at")
+    list_display = (
+        "user",
+        "account_label",
+        "fully_set_up",
+        "last_synced_at",
+        "updated_at",
+    )
     list_filter = ("updated_at", "last_synced_at")
     search_fields = (
         "user__username",
@@ -55,14 +61,13 @@ class CalendarConnectionAdmin(admin.ModelAdmin):
         "last_sync_attempted_at",
         "synced_until",
         "last_sync_error",
-        "token_expiry",
+        "scopes",
     )
     raw_id_fields = ("user",)
     fields = (
         "user",
         "account_label",
         "scopes",
-        "token_expiry",
         "last_synced_at",
         "last_sync_attempted_at",
         "synced_until",
@@ -70,3 +75,7 @@ class CalendarConnectionAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
+
+    @admin.display(boolean=True, description="Fully set up")
+    def fully_set_up(self, obj: CalendarConnection) -> bool:
+        return obj.is_fully_set_up

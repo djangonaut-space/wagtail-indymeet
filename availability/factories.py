@@ -3,6 +3,7 @@ from django.conf import settings
 
 from accounts.factories import UserFactory
 from availability.models import CalendarConnection, UserAvailability
+from availability.providers import google
 
 
 class UserAvailabilityFactory(factory.django.DjangoModelFactory):
@@ -20,5 +21,5 @@ class CalendarConnectionFactory(factory.django.DjangoModelFactory):
 
     user = factory.SubFactory(UserFactory)
     account_label = factory.LazyAttribute(lambda obj: f"{obj.user.email}")
-    access_token = "test-access-token"
     refresh_token = "test-refresh-token"
+    scopes = " ".join(google.SCOPES)

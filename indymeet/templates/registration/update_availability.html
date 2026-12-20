@@ -72,11 +72,24 @@
                             {% csrf_token %}
                             <button type="submit" class="text-gray-500 underline hover:text-gray-700">{% translate "Disconnect" %}</button>
                         </form>
+                        {% if not connection.is_fully_set_up %}
+                        <p class="w-full text-red-600">
+                            {% blocktranslate trimmed %}
+                                Not fully set up: we can't see when you're busy. Set it up again and allow access to your availability on Google's screen.
+                            {% endblocktranslate %}
+                            <a href="{% url 'google_calendar_connect' %}" class="underline">{% translate "Finish setup" %}</a>
+                        </p>
+                        {% endif %}
                     </li>
                     {% endfor %}
                 </ul>
                 <div class="flex flex-wrap gap-4 items-center">
-                    <button type="button" id="import-calendar-btn" class="action-button" data-url="{% url 'calendar_import' %}">
+                    <button type="button"
+                            id="import-calendar-btn"
+                            class="action-button"
+                            hx-post="{% url 'calendar_import' %}"
+                            hx-target="#import-status"
+                            hx-disabled-elt="this">
                         {% translate "Import busy times" %}
                     </button>
                     <span id="import-status" class="text-sm" role="status" aria-live="polite"></span>
@@ -371,59 +384,38 @@
         timezoneSelect.value = availabilityData.slotsTimezone;
     });
 
-    // Calendar import: deselect slots that conflict with this week's busy times
-    const CSRF_TOKEN = "{{ csrf_token }}";
-    const roundSlot = (s) => Math.round(s * 2) / 2;
-    const importBtn = document.getElementById('import-calendar-btn');
-    if (importBtn) {
-        importBtn.addEventListener('click', async () => {
-            const statusEl = document.getElementById('import-status');
-            importBtn.disabled = true;
-            statusEl.textContent = '{% translate "Importing…" %}';
-            statusEl.className = 'text-sm text-gray-600';
-            try {
-                const resp = await fetch(importBtn.dataset.url, {
-                    method: 'POST',
-                    headers: {
-                        'X-CSRFToken': CSRF_TOKEN,
-                        'X-Requested-With': 'XMLHttpRequest',
-                    },
-                    body: new URLSearchParams({timezone: availabilityData.slotsTimezone}),
-                });
-                const data = await resp.json();
-                if (!data.ok) {
-                    statusEl.textContent = data.error || '{% translate "Import failed." %}';
-                    statusEl.className = 'text-sm text-red-600';
-                    return;
-                }
-                const busySet = new Set(data.busy_slots.map(roundSlot));
-                let removed = 0;
-                document.querySelectorAll('.time-slot').forEach(slot => {
-                    const day = parseInt(slot.dataset.day);
-                    const hour = parseFloat(slot.dataset.hour);
-                    const localSlot = roundSlot(availabilityData.slotValue(day, hour));
-                    if (busySet.has(localSlot) && slot.classList.contains('selected')) {
-                        slot.classList.remove('selected');
-                        removed++;
-                    }
-                });
-                // Keep availabilityData and the Viselect store in sync with the DOM
-                availabilityData.slots = availabilityData.slots.filter(
-                    s => !busySet.has(roundSlot(s))
-                );
-                selection.clearSelection(true, true);
-                selection.select('.time-slot.selected', true);
-                statusEl.textContent = removed > 0
-                    ? `${removed} {% translate "conflicting slot(s) deselected for" %} ${data.window_label}. {% translate "Review, then Save to keep the changes." %}`
-                    : `{% translate "No conflicts found for" %} ${data.window_label}.`;
-                statusEl.className = 'text-sm text-green-700';
-            } catch (err) {
-                statusEl.textContent = '{% translate "Import failed. Please try again." %}';
-                statusEl.className = 'text-sm text-red-600';
-            } finally {
-                importBtn.disabled = false;
-            }
+    const importButton = document.getElementById('import-calendar-btn');
+    if (importButton) {
+        const importStatus = document.getElementById('import-status');
+
+        importButton.addEventListener('htmx:configRequest', (event) => {
+            event.detail.parameters.slots = availabilityData.slots.join(',');
+            event.detail.parameters.timezone = availabilityData.slotsTimezone;
+            importStatus.textContent = '{% translate "Importing…" %}';
         });
+
+        importStatus.addEventListener('htmx:afterSwap', () => {
+            const conflicts = document.getElementById('calendar-conflicts');
+            if (!conflicts) {
+                return;
+            }
+            for (const slot of JSON.parse(conflicts.textContent)) {
+                const day = Math.floor(slot / 24);
+                const hour = slot % 24;
+                availabilityData.removeSlot(day, hour);
+                document
+                    .querySelector(`.time-slot[data-day="${day}"][data-hour="${hour}"]`)
+                    .classList.remove('selected');
+            }
+            selection.clearSelection(true, true);
+            selection.select('.time-slot.selected', true);
+        });
+
+        for (const failure of ['htmx:responseError', 'htmx:sendError']) {
+            importButton.addEventListener(failure, () => {
+                importStatus.textContent = '{% translate "Import failed. Please try again." %}';
+            });
+        }
     }
 </script>
 

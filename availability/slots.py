@@ -9,8 +9,7 @@ representation (UTC, another viewer's timezone, display strings) from that pair.
 
 This module deliberately imports only the standard library. ``availability.models``
 imports :class:`Slot`, so any Django model import here would create an import
-cycle. Projecting concrete calendar events onto the grid lives in
-``availability.calendar_week``.
+cycle.
 """
 
 from dataclasses import dataclass

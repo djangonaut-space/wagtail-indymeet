@@ -4,6 +4,7 @@ from django.urls import reverse
 
 from availability.fields import EncryptedTextField
 from availability.managers import CalendarBusyPeriodManager
+from availability.providers import google
 from availability.slots import Slot
 
 
@@ -126,10 +127,10 @@ class CalendarConnection(models.Model):
     account_label = models.CharField(max_length=254, blank=True, default="")
 
     # --- OAuth credentials (Google) ---
-    access_token = EncryptedTextField(blank=True, default="")
     refresh_token = EncryptedTextField(blank=True, default="")
-    token_expiry = models.DateTimeField(null=True, blank=True)
-    scopes = models.TextField(blank=True, default="")
+    scopes = models.TextField(
+        blank=True, default="", help_text="Space-separated scopes the user granted."
+    )
 
     # --- Sync metadata ---
     # ``last_synced_at`` is the last *successful* sync; the rest add observability.
@@ -157,13 +158,17 @@ class CalendarConnection(models.Model):
         label = self.account_label or "Google Calendar"
         return f"{self.user}'s {label} connection"
 
+    @property
+    def is_fully_set_up(self) -> bool:
+        """Whether we can read the user's busy times.
+
+        Google lets people decline individual permissions and still connect.
+        """
+        return bool(self.refresh_token) and google.FREEBUSY_SCOPE in self.scopes.split()
+
 
 class CalendarBusyPeriod(models.Model):
-    """A concrete busy interval cached from a connected calendar.
-
-    Only start/end times are persisted -- never event titles or details. Rows are
-    refreshed out-of-band and pruned once stale; see ``availability.providers.service``.
-    """
+    """A concrete busy interval cached from a connected calendar."""
 
     connection = models.ForeignKey(
         CalendarConnection,

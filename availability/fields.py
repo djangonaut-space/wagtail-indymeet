@@ -1,31 +1,33 @@
 """Field-level encryption for sensitive calendar credentials.
 
-Tokens are encrypted at rest with Fernet (AES-128) so a raw database dump never
-exposes usable credentials. The key comes from
-``settings.CALENDAR_TOKEN_ENCRYPTION_KEY`` (a url-safe base64 32-byte key).
+Tokens are encrypted at rest with Fernet so a raw database dump never
+exposes usable credentials. ``settings.CALENDAR_TOKEN_ENCRYPTION_KEY`` lists the
+keys, newest first: the first key encrypts, and any of them can decrypt.
 """
 
 from functools import lru_cache
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 
 
 @lru_cache(maxsize=1)
-def _fernet() -> Fernet:
-    key = getattr(settings, "CALENDAR_TOKEN_ENCRYPTION_KEY", None)
-    if not key:
+def _build_fernet(keys: tuple[str, ...]) -> MultiFernet:
+    return MultiFernet([Fernet(key) for key in keys])
+
+
+def _fernet() -> MultiFernet:
+    keys = settings.CALENDAR_TOKEN_ENCRYPTION_KEY
+    if not keys:
         raise ImproperlyConfigured(
             "CALENDAR_TOKEN_ENCRYPTION_KEY must be set to use encrypted "
             "calendar fields. Generate one with "
             "`python -c 'from cryptography.fernet import Fernet; "
             "print(Fernet.generate_key().decode())'`."
         )
-    if isinstance(key, str):
-        key = key.encode()
-    return Fernet(key)
+    return _build_fernet(tuple(keys))
 
 
 class EncryptedTextField(models.TextField):

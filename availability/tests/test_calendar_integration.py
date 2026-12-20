@@ -14,13 +14,17 @@ import time_machine
 
 from accounts.factories import UserFactory
 from accounts.tasks import delete_user_account
-from availability.factories import CalendarConnectionFactory, UserAvailabilityFactory
+from availability.factories import CalendarConnectionFactory
 from availability.models import CalendarBusyPeriod, CalendarConnection
 from availability.providers import google, service
 from availability.providers.base import CalendarSyncError
-from tests.timezones import CENTRAL_EUROPEAN_TIMEZONE, US_EASTERN_TIMEZONE
+from tests.timezones import US_EASTERN_TIMEZONE
 
 UTC = dt_timezone.utc
+
+
+def _allow_token_refresh(token: str = "tok") -> None:
+    rsps.add(rsps.POST, google.TOKEN_URL, json={"access_token": token})
 
 
 # --------------------------------------------------------------------------- #
@@ -28,14 +32,11 @@ UTC = dt_timezone.utc
 # --------------------------------------------------------------------------- #
 @pytest.mark.django_db
 def test_tokens_are_encrypted_at_rest_but_readable():
-    conn = CalendarConnectionFactory.create(
-        refresh_token="super-secret-refresh", access_token="secret-access"
-    )
+    conn = CalendarConnectionFactory.create(refresh_token="super-secret-refresh")
 
     # Reading back through the ORM transparently decrypts.
     reloaded = CalendarConnection.objects.get(pk=conn.pk)
     assert reloaded.refresh_token == "super-secret-refresh"
-    assert reloaded.access_token == "secret-access"
 
     # The raw column value is ciphertext, not the plaintext token.
     with db_connection.cursor() as cursor:
@@ -57,39 +58,16 @@ def test_blank_encrypted_field_roundtrips():
 # --------------------------------------------------------------------------- #
 # Google provider
 # --------------------------------------------------------------------------- #
-class _FakeResponse:
-    def __init__(self, *, ok=True, status_code=200, payload=None):
-        self.ok = ok
-        self.status_code = status_code
-        self._payload = payload or {}
-        self.text = ""
-
-    def json(self):
-        return self._payload
-
-
-class _FakeSession:
-    def __init__(self, response):
-        self._response = response
-        self.calls = []
-
-    def post(self, url, **kwargs):
-        self.calls.append((url, kwargs))
-        return self._response
-
-    def get(self, url, **kwargs):
-        self.calls.append((url, kwargs))
-        return self._response
-
-
 @pytest.mark.django_db
-def test_google_provider_parses_freebusy(mocker):
-    conn = CalendarConnectionFactory.create(
-        access_token="valid-token",
-        token_expiry=datetime(2026, 7, 8, 13, 0, tzinfo=UTC),
-    )
-    response = _FakeResponse(
-        payload={
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@rsps.activate
+def test_google_provider_parses_freebusy():
+    conn = CalendarConnectionFactory.create()
+    _allow_token_refresh("valid-token")
+    rsps.add(
+        rsps.POST,
+        google.FREEBUSY_URL,
+        json={
             "calendars": {
                 "primary": {
                     "busy": [
@@ -97,51 +75,50 @@ def test_google_provider_parses_freebusy(mocker):
                     ]
                 }
             }
-        }
+        },
+        match=[
+            rsps.matchers.header_matcher({"Authorization": "Bearer valid-token"}),
+            rsps.matchers.json_params_matcher(
+                {
+                    "timeMin": "2026-07-08T00:00:00+00:00",
+                    "timeMax": "2026-07-12T00:00:00+00:00",
+                    "items": [{"id": "primary"}],
+                }
+            ),
+        ],
     )
-    mocker.patch.object(google, "_session", return_value=_FakeSession(response))
 
-    with time_machine.travel("2026-07-08 12:00:00", tick=False):
-        provider = google.GoogleCalendarProvider(conn)
-        intervals = provider.get_busy_intervals(
-            datetime(2026, 7, 8, tzinfo=UTC), datetime(2026, 7, 12, tzinfo=UTC)
-        )
+    intervals = google.GoogleCalendarProvider(conn).get_busy_intervals(
+        datetime(2026, 7, 8, tzinfo=UTC), datetime(2026, 7, 12, tzinfo=UTC)
+    )
+
     assert intervals == [
         (datetime(2026, 7, 8, 14, tzinfo=UTC), datetime(2026, 7, 8, 15, tzinfo=UTC))
     ]
 
 
 @pytest.mark.django_db
-def test_google_provider_refreshes_expired_token(mocker):
-    conn = CalendarConnectionFactory.create(
-        access_token="old-token",
-        refresh_token="refresh-me",
-        token_expiry=datetime(2026, 7, 8, 11, 0, tzinfo=UTC),  # expired
-    )
-    token_response = _FakeResponse(
-        payload={"access_token": "fresh-token", "expires_in": 3600}
-    )
-    fake_session = _FakeSession(token_response)
-    mocker.patch.object(google, "_session", return_value=fake_session)
+@rsps.activate
+def test_google_provider_gets_one_access_token_per_instance():
+    conn = CalendarConnectionFactory.create(refresh_token="refresh-me")
+    _allow_token_refresh("fresh-token")
+    provider = google.GoogleCalendarProvider(conn)
 
-    with time_machine.travel("2026-07-08 12:00:00", tick=False):
-        token = google.GoogleCalendarProvider(conn)._access_token()
+    assert provider._access_token() == "fresh-token"
+    assert provider._access_token() == "fresh-token"
 
-    assert token == "fresh-token"
-    conn.refresh_from_db()
-    assert conn.access_token == "fresh-token"
+    assert len(rsps.calls) == 1
+    assert "refresh_token=refresh-me" in rsps.calls[0].request.body
 
 
 @pytest.mark.django_db
-def test_google_provider_raises_on_error(mocker):
-    conn = CalendarConnectionFactory.create(
-        access_token="valid", token_expiry=datetime(2030, 1, 1, tzinfo=UTC)
-    )
-    mocker.patch.object(
-        google,
-        "_session",
-        return_value=_FakeSession(_FakeResponse(ok=False, status_code=500)),
-    )
+@pytest.mark.parametrize(
+    "failure", [{"status": 403}, {"status": 500}, {"body": requests.ConnectionError()}]
+)
+@rsps.activate
+def test_google_provider_raises_on_error(failure):
+    conn = CalendarConnectionFactory.create()
+    rsps.add(rsps.POST, google.FREEBUSY_URL, **failure)
     with pytest.raises(CalendarSyncError):
         google.GoogleCalendarProvider(conn).get_busy_intervals(
             datetime(2026, 7, 8, tzinfo=UTC), datetime(2026, 7, 12, tzinfo=UTC)
@@ -173,9 +150,10 @@ def test_fetch_account_email_returns_email():
 
 
 @rsps.activate
-def test_fetch_account_email_blank_on_error_response():
-    rsps.add(rsps.GET, google.USERINFO_URL, status=500)
+def test_fetch_account_email_blank_and_logged_on_error_response(caplog):
+    rsps.add(rsps.GET, google.USERINFO_URL, status=401)
     assert google.fetch_account_email("tok") == ""
+    assert "Failed to fetch Google account email (401)" in caplog.text
 
 
 @rsps.activate
@@ -191,20 +169,8 @@ def test_revoke_access_revokes_refresh_token():
 
 
 @rsps.activate
-def test_revoke_access_falls_back_to_access_token():
-    rsps.add(
-        rsps.POST,
-        google.REVOKE_URL,
-        match=[rsps.matchers.urlencoded_params_matcher({"token": "access-me"})],
-    )
-    conn = CalendarConnectionFactory.build(refresh_token="", access_token="access-me")
-    google.GoogleCalendarProvider(conn).revoke_access()
-    assert len(rsps.calls) == 1
-
-
-@rsps.activate
-def test_revoke_access_skips_request_without_tokens():
-    conn = CalendarConnectionFactory.build(refresh_token="", access_token="")
+def test_revoke_access_skips_request_without_refresh_token():
+    conn = CalendarConnectionFactory.build(refresh_token="")
     google.GoogleCalendarProvider(conn).revoke_access()
     assert len(rsps.calls) == 0
 
@@ -251,9 +217,7 @@ def test_refresh_access_token_raises_on_error():
 @pytest.mark.django_db
 @rsps.activate
 def test_get_busy_intervals_raises_on_freebusy_error():
-    conn = CalendarConnectionFactory.create(
-        access_token="tok", token_expiry=datetime(2030, 1, 1, tzinfo=UTC)
-    )
+    conn = CalendarConnectionFactory.create()
     rsps.add(
         rsps.POST,
         google.FREEBUSY_URL,
@@ -369,7 +333,9 @@ def test_connect_redirects_to_google_and_stores_state(client):
 
 
 @pytest.mark.django_db
-def test_callback_creates_connection(client, mocker):
+def test_callback_creates_connection(
+    client, mocker, django_capture_on_commit_callbacks
+):
     user = UserFactory.create()
     client.force_login(user)
     session = client.session
@@ -383,17 +349,23 @@ def test_callback_creates_connection(client, mocker):
             "access_token": "at",
             "refresh_token": "rt",
             "expires_in": 3600,
-            "scope": "openid email",
         },
     )
     mocker.patch.object(google, "fetch_account_email", return_value="me@example.com")
+    task = mocker.patch("availability.views.sync_calendar_connection")
 
-    response = client.get(
-        reverse("google_calendar_callback"), {"state": "state-123", "code": "abc"}
-    )
+    with django_capture_on_commit_callbacks() as callbacks:
+        response = client.get(
+            reverse("google_calendar_callback"), {"state": "state-123", "code": "abc"}
+        )
     assert response.status_code == 302
     conn = CalendarConnection.objects.get(user=user, account_label="me@example.com")
     assert conn.refresh_token == "rt"
+
+    task.enqueue.assert_not_called()
+    for callback in callbacks:
+        callback()
+    task.enqueue.assert_called_once_with(conn.pk)
 
 
 @pytest.mark.django_db
@@ -407,7 +379,7 @@ def test_callback_reconnecting_same_account_updates_in_place(client, mocker):
     mocker.patch.object(
         google,
         "exchange_code",
-        return_value={"access_token": "at2", "expires_in": 3600, "scope": "email"},
+        return_value={"access_token": "at2", "expires_in": 3600},
     )
     mocker.patch.object(google, "fetch_account_email", return_value="me@example.com")
     CalendarConnectionFactory.create(
@@ -419,7 +391,6 @@ def test_callback_reconnecting_same_account_updates_in_place(client, mocker):
     )
 
     conn = CalendarConnection.objects.get(user=user)
-    assert conn.access_token == "at2"
     # No refresh token in the re-auth response keeps the original one.
     assert conn.refresh_token == "original-refresh"
 
@@ -455,6 +426,109 @@ def test_callback_different_account_adds_second_connection(client, mocker):
 
 
 @pytest.mark.django_db
+def test_callback_with_missing_permission_asks_user_to_finish_setup(
+    client, mocker, django_capture_on_commit_callbacks
+):
+    user = UserFactory.create()
+    client.force_login(user)
+    session = client.session
+    session["google_calendar_oauth_state"] = "state-123"
+    session.save()
+    mocker.patch.object(
+        google,
+        "exchange_code",
+        return_value={"access_token": "at", "scope": "openid email"},
+    )
+    mocker.patch.object(google, "fetch_account_email", return_value="me@example.com")
+    sync = mocker.patch.object(service, "sync_connection")
+
+    with (
+        override_settings(
+            GOOGLE_OAUTH_CLIENT_ID="client-id", GOOGLE_OAUTH_CLIENT_SECRET="secret"
+        ),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        response = client.get(
+            reverse("google_calendar_callback"),
+            {"state": "state-123", "code": "abc"},
+            follow=True,
+        )
+
+    content = response.content.decode()
+    assert "Not fully set up" in content
+    assert "Connected Google Calendar" not in content
+    assert not CalendarConnection.objects.get(user=user).is_fully_set_up
+    sync.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_granting_the_missing_permission_completes_setup(client, mocker):
+    user = UserFactory.create()
+    connection = CalendarConnectionFactory.create(
+        user=user, account_label="me@example.com", scopes="openid email"
+    )
+    client.force_login(user)
+    session = client.session
+    session["google_calendar_oauth_state"] = "state-123"
+    session.save()
+    # Google reports "email" as its full scope URL.
+    granted = (
+        "openid https://www.googleapis.com/auth/userinfo.email "
+        f"{google.FREEBUSY_SCOPE}"
+    )
+    mocker.patch.object(
+        google, "exchange_code", return_value={"access_token": "at", "scope": granted}
+    )
+    mocker.patch.object(google, "fetch_account_email", return_value="me@example.com")
+
+    client.get(
+        reverse("google_calendar_callback"), {"state": "state-123", "code": "abc"}
+    )
+
+    connection.refresh_from_db()
+    assert connection.is_fully_set_up
+
+
+@pytest.mark.django_db
+def test_connection_without_refresh_token_is_not_fully_set_up():
+    connection = CalendarConnectionFactory.create(refresh_token="")
+    assert not connection.is_fully_set_up
+
+
+@pytest.mark.django_db
+def test_import_skips_connections_that_cannot_read_busy_times(client, mocker):
+    user = UserFactory.create()
+    CalendarConnectionFactory.create(user=user, scopes="openid email")
+    client.force_login(user)
+    sync = mocker.patch("availability.providers.service.sync_connection")
+
+    response = client.post(reverse("calendar_import"), {"timezone": "UTC"})
+
+    assert "Finish setting up your Google Calendar" in response.content.decode()
+    sync.assert_not_called()
+
+
+@pytest.mark.django_db
+@rsps.activate
+def test_callback_reports_unreachable_google(client):
+    user = UserFactory.create()
+    client.force_login(user)
+    session = client.session
+    session["google_calendar_oauth_state"] = "state-123"
+    session.save()
+    rsps.add(rsps.POST, google.TOKEN_URL, body=requests.ConnectionError())
+
+    response = client.get(
+        reverse("google_calendar_callback"),
+        {"state": "state-123", "code": "abc"},
+        follow=True,
+    )
+
+    assert "Connecting your Google Calendar failed" in response.content.decode()
+    assert not CalendarConnection.objects.filter(user=user).exists()
+
+
+@pytest.mark.django_db
 def test_callback_rejects_bad_state(client):
     user = UserFactory.create()
     client.force_login(user)
@@ -486,26 +560,26 @@ def test_disconnect_removes_single_connection(client, mocker):
 
 
 @pytest.mark.django_db
-def test_import_syncs_then_returns_busy_slots(client, mocker):
+def test_import_syncs_then_returns_conflicting_slots(client, mocker):
     user = UserFactory.create()
-    UserAvailabilityFactory.create(user=user, slots=[86.0, 86.5, 90.0])
     CalendarConnectionFactory.create(user=user)
     client.force_login(user)
 
     sync = mocker.patch("availability.providers.service.sync_connection")
-    mocker.patch("availability.views.connection_busy_slots", return_value={86.0, 86.5})
-    response = client.post(reverse("calendar_import"))
-    data = response.json()
-    assert data["ok"] is True
-    assert data["busy_slots"] == [86.0, 86.5]
-    assert data["provider"] == "Google Calendar"
+    mocker.patch(
+        "availability.views.connection_busy_slots", return_value={86.0, 86.5, 87.0}
+    )
+    response = client.post(
+        reverse("calendar_import"), {"slots": "86.0,86.5,90.0", "timezone": "UTC"}
+    )
+    assert response.context["conflicts"] == [86.0, 86.5]
+    assert "2 conflicting slots deselected" in response.content.decode()
     sync.assert_called_once()
 
 
 @pytest.mark.django_db
 @time_machine.travel("2026-07-08 12:00:00", tick=False)  # EDT, UTC-4
-def test_import_returns_busy_slots_in_posted_timezone(client, mocker):
-    """Busy slots come back as cells in the timezone the form is showing."""
+def test_import_compares_slots_in_posted_timezone(client, mocker):
     user = UserFactory.create()
     CalendarConnectionFactory.create(user=user)
     client.force_login(user)
@@ -513,41 +587,46 @@ def test_import_returns_busy_slots_in_posted_timezone(client, mocker):
     mocker.patch("availability.providers.service.sync_connection")
     mocker.patch("availability.views.connection_busy_slots", return_value={86.0, 86.5})
     response = client.post(
-        reverse("calendar_import"), {"timezone": US_EASTERN_TIMEZONE}
+        reverse("calendar_import"),
+        {"slots": "82,86", "timezone": US_EASTERN_TIMEZONE},
     )
-    assert response.json()["busy_slots"] == [82.0, 82.5]
+    assert response.context["conflicts"] == [82.0]
 
 
 @pytest.mark.django_db
-@time_machine.travel("2026-07-08 12:00:00", tick=False)  # CEST, UTC+2
-def test_import_defaults_to_saved_slots_timezone(client, mocker):
+def test_import_without_selected_slots_finds_no_conflicts(client, mocker):
     user = UserFactory.create()
-    UserAvailabilityFactory.create(
-        user=user, slots=[88.0], slots_timezone=CENTRAL_EUROPEAN_TIMEZONE
-    )
     CalendarConnectionFactory.create(user=user)
     client.force_login(user)
 
     mocker.patch("availability.providers.service.sync_connection")
     mocker.patch("availability.views.connection_busy_slots", return_value={86.0})
-    response = client.post(reverse("calendar_import"))
-    assert response.json()["busy_slots"] == [88.0]
+    response = client.post(reverse("calendar_import"), {"slots": "", "timezone": "UTC"})
+    assert "No conflicts found" in response.content.decode()
 
 
 @pytest.mark.django_db
-def test_import_rejects_unknown_timezone(client, mocker):
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"slots": "86.0", "timezone": "Mars/Olympus"},
+        {"slots": "86.0"},
+        {"slots": "monday", "timezone": "UTC"},
+    ],
+)
+def test_import_rejects_invalid_data(client, mocker, data):
     user = UserFactory.create()
     CalendarConnectionFactory.create(user=user)
     client.force_login(user)
 
     sync = mocker.patch("availability.providers.service.sync_connection")
-    response = client.post(reverse("calendar_import"), {"timezone": "Mars/Olympus"})
+    response = client.post(reverse("calendar_import"), data)
     assert response.status_code == 400
     sync.assert_not_called()
 
 
 @pytest.mark.django_db
-def test_import_returns_502_when_sync_fails(client, mocker):
+def test_import_reports_sync_failure(client, mocker):
     user = UserFactory.create()
     CalendarConnectionFactory.create(user=user)
     client.force_login(user)
@@ -556,18 +635,16 @@ def test_import_returns_502_when_sync_fails(client, mocker):
         "availability.providers.service.sync_connection",
         side_effect=CalendarSyncError("boom"),
     )
-    response = client.post(reverse("calendar_import"))
-    assert response.status_code == 502
-    assert response.json()["ok"] is False
+    response = client.post(reverse("calendar_import"), {"timezone": "UTC"})
+    assert "Could not read your Google Calendar" in response.content.decode()
+    assert "calendar-conflicts" not in response.content.decode()
 
 
 @pytest.mark.django_db
-def test_import_without_connection_returns_400(client):
-    user = UserFactory.create()
-    client.force_login(user)
-    response = client.post(reverse("calendar_import"))
-    assert response.status_code == 400
-    assert response.json()["ok"] is False
+def test_import_without_connection_reports_error(client):
+    client.force_login(UserFactory.create())
+    response = client.post(reverse("calendar_import"), {"timezone": "UTC"})
+    assert "No Google Calendar is connected" in response.content.decode()
 
 
 # --------------------------------------------------------------------------- #

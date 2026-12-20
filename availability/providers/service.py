@@ -1,8 +1,4 @@
-"""High-level calendar busy-time helpers used by views and background tasks.
-
-Busy times are cached in the database (``CalendarBusyPeriod``) so reads never
-touch the external API; :func:`sync_connection` refreshes the cache.
-"""
+"""High-level calendar busy-time helpers used by views and background tasks."""
 
 import logging
 from datetime import timedelta
@@ -76,10 +72,7 @@ def sync_connection(connection: CalendarConnection) -> None:
 
 
 def connection_busy_slots(connection: CalendarConnection) -> set[float]:
-    """Busy recurring-week slots for a single connection (current week, from today).
-
-    Reads only from the cached ``CalendarBusyPeriod`` rows -- no external call.
-    """
+    """Busy recurring-week slots for a single connection (current week, from today)."""
     window_start, window_end, week_start = current_week_window()
     periods = connection.busy_periods.overlapping(window_start, window_end)
     intervals = [(period.start, period.end) for period in periods]
