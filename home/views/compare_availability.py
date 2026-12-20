@@ -10,6 +10,8 @@ from django.shortcuts import render
 from accounts.models import CustomUser
 from availability.constants import DEFAULT_AVAILABILITY_TIMEZONE
 from availability.overlap import get_user_slots
+from availability.providers.service import users_busy_slots
+from availability.tasks import refresh_stale_connections_bulk
 from home.models import Session, SessionMembership
 from availability.slots import Slot
 from home.widgets import TomSelectMultipleWidget
@@ -154,6 +156,7 @@ class CompareAvailabilityForm(forms.Form):
         widget=TomSelectMultipleWidget(),
     )
     timezone = forms.CharField(required=False)
+    include_calendars = forms.BooleanField(required=False, initial=False)
 
     def __init__(self, data=None, *args, user: CustomUser, **kwargs):
         """
@@ -237,6 +240,31 @@ class CompareAvailabilityForm(forms.Form):
         """Return the validated viewer timezone name."""
         return self.cleaned_data.get("timezone") or self.default_timezone
 
+    def get_user_slots_map(
+        self, selected_users: list[CustomUser]
+    ) -> dict[int, set[Slot]]:
+        """
+        Build a mapping of user id to available slots for the selected users.
+
+        Busy times are UTC slot values, so they're matched against
+        ``Slot.slot_utc``.
+        """
+        user_slots = {user.id: set(get_user_slots(user)) for user in selected_users}
+        if not selected_users:
+            return user_slots
+
+        if self.cleaned_data.get("include_calendars", False):
+            busy_slots_by_user = users_busy_slots(selected_users)
+            for user in selected_users:
+                busy = busy_slots_by_user.get(user.id, set())
+                user_slots[user.id] = {
+                    slot for slot in user_slots[user.id] if slot.slot_utc not in busy
+                }
+            # Reads serve cached data; refresh stale connections in the background.
+            refresh_stale_connections_bulk(selected_users)
+
+        return user_slots
+
 
 @login_required
 def compare_availability(request):
@@ -277,8 +305,7 @@ def compare_availability_grid(request):
         selectable_users = form.get_selectable_users()
         selected_users = form.get_selected_users(selectable_users)
         timezone_name = form.get_timezone_name()
-
-        user_slots = {user.id: set(get_user_slots(user)) for user in selected_users}
+        user_slots = form.get_user_slots_map(selected_users)
     else:
         selected_users = []
         timezone_name = form.default_timezone

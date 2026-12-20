@@ -3,7 +3,10 @@ from django.db import models
 from django.urls import reverse
 
 from availability.fields import EncryptedTextField
-from availability.managers import CalendarBusyPeriodManager
+from availability.managers import (
+    CalendarBusyPeriodManager,
+    CalendarConnectionManager,
+)
 from availability.providers import google
 from availability.slots import Slot
 
@@ -143,6 +146,8 @@ class CalendarConnection(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = CalendarConnectionManager()
 
     class Meta:
         verbose_name = "Calendar Connection"
