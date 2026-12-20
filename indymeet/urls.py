@@ -23,8 +23,6 @@ urlpatterns = [
     path("documents/", include(wagtaildocs_urls)),
     path("accounts/availability/", include("availability.urls")),
     path("accounts/", include("accounts.urls"), name="accounts"),
-    # OAuth for hosted MCP clients; see docs/integrations/mcp.md. The first two
-    # take precedence over the package's own views.
     path("mcp/oauth/authorize", mcp_oauth.authorize),
     path("mcp/oauth/register", mcp_oauth.register),
     path("mcp/oauth/", include("django_mcpz.oauth.urls")),
