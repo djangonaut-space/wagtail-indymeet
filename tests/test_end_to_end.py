@@ -22,7 +22,7 @@ from playwright.sync_api import expect, BrowserContext
 from playwright.sync_api import Page
 
 from accounts.factories import EmailAddressFactory, UserFactory
-from availability.factories import UserAvailabilityFactory
+from availability.factories import CalendarConnectionFactory, UserAvailabilityFactory
 from accounts.models import CustomUser
 from home import constants
 from home.factories import (
@@ -41,6 +41,7 @@ from home.models.survey import TypeField
 from django.contrib.gis.geos import Point
 
 from home.models.talk import Talk, TalkSpeaker
+from availability.slots import Slot
 from tests.timezones import (
     DEFAULT_TIMEZONE,
     PACIFIC_AUCKLAND_TIMEZONE,
@@ -637,6 +638,46 @@ class TestAvailabilityPage:
             '.time-slot[data-day="1"][data-hour="10"]'
         )
         expect(mobile_monday_10am).to_have_class(re.compile(r".*\bselected\b.*"))
+
+    def test_calendar_import_deselects_busy_slots(
+        self, page: Page, authenticated_user, settings, mocker
+    ):
+        """
+        Importing busy times deselects only the grid cells that conflict, in
+        the timezone the grid is displayed in (not UTC).
+        """
+        settings.GOOGLE_OAUTH_CLIENT_ID = "client-id"
+        settings.GOOGLE_OAUTH_CLIENT_SECRET = "client-secret"
+        UserAvailabilityFactory(
+            user=authenticated_user,
+            slots=[33.0, 33.5],  # Monday 9:00 and 9:30 in New York
+            slots_timezone=US_EASTERN_TIMEZONE,
+        )
+        CalendarConnectionFactory(user=authenticated_user)
+        busy_utc_slot = Slot(US_EASTERN_TIMEZONE, 33.0).slot_utc
+        mocker.patch("availability.providers.service.sync_connection")
+        mocker.patch(
+            "availability.views.connection_busy_slots", return_value={busy_utc_slot}
+        )
+
+        page.goto(reverse("account_login"))
+        page.get_by_label("Username").fill("availabilitytest")
+        page.get_by_label("Password").fill("testpass123")
+        page.get_by_role("button", name="Login").click()
+        page.wait_for_load_state("networkidle")
+
+        page.goto(reverse("availability"))
+        page.locator(".time-slot[data-day][data-hour]").first.wait_for(state="visible")
+        monday_9am = page.locator('.time-slot[data-day="1"][data-hour="9"]')
+        monday_930am = page.locator('.time-slot[data-day="1"][data-hour="9.5"]')
+        expect(monday_9am).to_have_class(re.compile(r".*\bselected\b.*"))
+        expect(monday_930am).to_have_class(re.compile(r".*\bselected\b.*"))
+
+        page.get_by_role("button", name="Import busy times").click()
+
+        expect(page.get_by_role("status")).to_contain_text("1 conflicting slot")
+        expect(monday_9am).not_to_have_class(re.compile(r".*\bselected\b.*"))
+        expect(monday_930am).to_have_class(re.compile(r".*\bselected\b.*"))
 
 
 class TestTeamFormation:

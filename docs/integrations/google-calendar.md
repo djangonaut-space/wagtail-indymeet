@@ -1,0 +1,174 @@
+# Google Calendar Integration
+
+## Overview
+
+Users can connect their **Google Calendar** so that the platform can read their
+**free/busy** times and reconcile them with the weekly availability grid.
+
+Unlike the Zoom and Discord integrations (which use a single app-level
+credential), Google Calendar uses a **per-user OAuth 2.0 authorization-code
+flow**: each user grants access to their own calendar, and we store their tokens
+(encrypted) against their account.
+
+## Privacy: free/busy only
+
+Busy times are always derived from the
+`https://www.googleapis.com/auth/calendar.freebusy` scope, which returns only
+*when* a user is busy — **never event titles, attendees, or descriptions** — and
+we persist only start/end intervals. The `openid`/`email` scopes are requested
+solely to label the connected account in the UI.
+
+## Google Cloud setup (operations)
+
+You need a Google Cloud project with an OAuth client. Manage it at
+<https://console.cloud.google.com/>.
+
+1. **Create/choose a project** for Djangonaut Space.
+2. **Enable the Google Calendar API**
+   (APIs & Services → Library → "Google Calendar API" → Enable).
+3. **Configure the OAuth consent screen**
+   (APIs & Services → OAuth consent screen):
+   - User type: **External**.
+   - Fill in app name, support email, developer contact, the app homepage
+     (`https://djangonaut.space`), and privacy-policy links.
+   - Add the scope `.../auth/calendar.freebusy` (plus `openid`, `email`).
+   - See **Verification & testing mode** below.
+4. **Create an OAuth Client ID**
+   (APIs & Services → Credentials → Create credentials → OAuth client ID):
+   - Application type: **Web application**.
+   - **Authorized redirect URIs** — add one per environment, exactly matching
+     `BASE_URL` + `/accounts/availability/calendar/google/callback/`:
+     - `https://djangonaut.space/accounts/availability/calendar/google/callback/`
+     - `https://staging.djangonaut.space/accounts/availability/calendar/google/callback/`
+     - `http://localhost:8000/accounts/availability/calendar/google/callback/` (local)
+   - Copy the **Client ID** and **Client secret** into the env vars below.
+
+The redirect URI must match byte-for-byte, including the trailing slash. It is
+derived from `settings.BASE_URL`, so make sure `BASE_URL` is correct in each
+environment.
+
+### Verification & testing mode
+
+`calendar.freebusy` is a **sensitive scope**. Google requires the OAuth app to
+pass **verification** before unaffiliated users can grant access:
+
+- **Testing mode** (default): works immediately, but only for **test users you
+  add manually** on the consent screen (max 100). Their consent screen shows an
+  "unverified app" warning. This is fine for a small cohort or a pilot.
+- **In production / verified**: submit the app for Google's OAuth verification
+  (adds branding + a security review). Required to serve arbitrary users without
+  the warning.
+
+Plan to run in testing mode with allow-listed users first, then submit for
+verification when you want to open it to everyone.
+
+## Environment variables
+
+Set these in `.env` locally / the environment in production. Leaving the client
+ID/secret unset **disables** the integration (the "Connect Google Calendar"
+button is hidden).
+
+| Variable | Description |
+|---|---|
+| `GOOGLE_OAUTH_CLIENT_ID` | OAuth client ID from Google Cloud Credentials |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | OAuth client secret |
+| `CALENDAR_TOKEN_ENCRYPTION_KEY` | Fernet key used to encrypt stored tokens (see below) |
+
+### Token encryption key
+
+Refresh tokens grant ongoing calendar access, so they are **encrypted at rest**
+with Fernet (`availability/fields.py`). Generate a key:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+- Set the result as `CALENDAR_TOKEN_ENCRYPTION_KEY`.
+- It's required once `GOOGLE_OAUTH_CLIENT_ID` is set: the `availability.E001`
+  system check fails without it. Leave both unset to run without the
+  integration. Tests use a fixed key from `indymeet/test_settings.py`.
+- **Rotation:** there is no re-encryption step. Rotating the key makes existing
+  stored tokens unreadable; affected users simply reconnect (the flow tolerates
+  a failed refresh and prompts a reconnect). If you rotate, expect users to
+  reconnect their calendars.
+
+## Data model
+
+`CalendarConnection` (one row per connected Google account, unique on
+`(user, account_label)`, so a user can connect more than one account):
+
+| Field | Notes |
+|---|---|
+| `account_label` | Google account email; identifies the connection and shown in the UI |
+| `access_token` / `refresh_token` | **Encrypted**; access token auto-refreshed |
+| `token_expiry` | When the access token expires |
+| `scopes` | Granted scopes |
+| `last_synced_at` | Last **successful** sync |
+| `last_sync_attempted_at` | Last sync attempt (success or failure) |
+| `synced_until` | How far into the future cached busy periods reach (~30 days) |
+| `last_sync_error` | Last error message; empty ⇒ healthy |
+
+`CalendarBusyPeriod` (cached concrete busy intervals, one row per busy block):
+
+| Field | Notes |
+|---|---|
+| `connection` | FK to `CalendarConnection` (CASCADE) |
+| `start` / `end` | UTC interval. **Only** start/end are stored — never event details |
+
+Encrypted credentials are intentionally excluded from the Django admin;
+sync-metadata fields are shown read-only for observability.
+
+## How the week is chosen
+
+Availability is a *recurring weekly* pattern (Sunday-anchored wall-clock slots in
+each user's `slots_timezone`), but calendar events are date-specific. Import
+uses the **current week, starting from today** (earlier days in the week are
+never touched) through the coming Sunday, and projects that week's busy
+intervals onto a UTC grid. It then converts those slots into the timezone the
+availability form is showing. The UI always labels the concrete window it used
+(e.g. "Jul 12 – Jul 18").
+
+## Syncing & caching
+
+Busy times live in `CalendarBusyPeriod` rows. Each sync (`service.sync_connection`) fetches
+the **next ~30 days** of free/busy, replaces the connection's stored future
+periods, and prunes anything ending more than **7 days** ago. That routine runs
+from:
+
+- **Connect:** a background sync runs as soon as an account is connected.
+- **Import:** the button syncs synchronously for immediate results.
+
+A `CalendarSyncError` during a background sync is recorded on
+`last_sync_error` and never breaks a page — reads fall back to the last-good
+cached data (or the user's saved availability).
+
+## User flows
+
+- **Connect:** availability page → *Connect Google Calendar* → Google consent →
+  redirected back; a `CalendarConnection` is created/updated.
+- **Import:** availability page → *Import busy times* → conflicting cells are
+  deselected client-side; the user reviews and presses **Save** to persist.
+  Nothing is saved automatically.
+- **Disconnect:** availability page → *Disconnect* → Google's OAuth grant is
+  revoked (so the app disappears from the user's
+  <https://myaccount.google.com/permissions>), and the
+  `CalendarConnection` — along with its cached `CalendarBusyPeriod` rows
+  (CASCADE) — is deleted.
+- **Account deletion / admin deletes:** the same cleanup lives in a
+  `pre_delete` receiver (`availability/receivers.py`), so every deletion path —
+  including the CASCADE from deleting a user — does it.
+- Revoking is best-effort: a Google error is logged and the deletion
+  still happens. The grant is **not** revoked while another site user's
+  connection uses the same Google account, because Google has one grant per
+  account and revoking it would break that connection too.
+
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+|---|---|
+| "Connect Google Calendar" not shown | `GOOGLE_OAUTH_CLIENT_ID`/`SECRET` unset. |
+| `redirect_uri_mismatch` from Google | Redirect URI not registered, or `BASE_URL` differs (scheme/host/trailing slash). |
+| System check `availability.E001` fails | `CALENDAR_TOKEN_ENCRYPTION_KEY` unset while `GOOGLE_OAUTH_CLIENT_ID` is set. |
+| Import says "reconnect" | Refresh token missing/expired, or the encryption key changed. User reconnects. |
+| "Unverified app" warning | App is in testing mode; add the user as a test user or complete verification. |
+| Busy times look stale | Check `last_sync_error`/`last_synced_at` in the admin. Ensure the `django-tasks` worker is running. |
