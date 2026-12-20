@@ -1,0 +1,11 @@
+{% if session.is_before_applications_open %}
+  <div class="mt-6">
+    {% if not request.user.is_authenticated %}
+      <a href="{% url 'account_signup' %}?next={{ request.path|urlencode }}" class="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-white transition hover:bg-gray-300 hover:text-ds-purple cursor-pointer">Sign up to be notified when applications open</a>
+    {% elif request.user.profile.receiving_newsletter %}
+      <p class="text-sm leading-6 text-gray-700">You're subscribed to our newsletter, so you'll hear when applications open.</p>
+    {% else %}
+      <a href="{% url 'email_subscriptions' %}" class="rounded-md bg-primary px-5 py-2.5 text-sm font-medium text-white transition hover:bg-gray-300 hover:text-ds-purple cursor-pointer">Get notified when applications open</a>
+    {% endif %}
+  </div>
+{% endif %}
