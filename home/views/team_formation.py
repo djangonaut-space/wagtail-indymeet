@@ -19,6 +19,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
+from availability.constants import DEFAULT_AVAILABILITY_TIMEZONE
 from home.dataclasses import ApplicantData, DjangonautDetail, TeamStatistics
 from home.filters import ApplicantFilterSet
 from home.forms import BulkTeamAssignmentForm, BulkWaitlistForm, OverlapAnalysisForm
@@ -260,7 +261,7 @@ def get_filtered_applicants(
         if user_slots := get_user_slots(user):
             has_availability = True
             availability_by_day = format_availability_by_day(
-                user_slots, constants.DEFAULT_AVAILABILITY_TIMEZONE
+                user_slots, DEFAULT_AVAILABILITY_TIMEZONE
             )
 
         # Round previous average score if it exists

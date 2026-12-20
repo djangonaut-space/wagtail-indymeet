@@ -7,9 +7,9 @@ so the same number means different instants for different users. :class:`Slot`
 binds a slot value to the timezone it was recorded in and derives every other
 representation (UTC, another viewer's timezone, display strings) from that pair.
 
-This module deliberately imports only the standard library. ``accounts.models``
-imports :class:`Slot`, and ``home.availability`` imports ``accounts.models``,
-so any Django model import here would create an import cycle.
+This module deliberately imports only the standard library. ``availability.models``
+imports :class:`Slot`, so any Django model import here would create an import
+cycle.
 """
 
 from dataclasses import dataclass

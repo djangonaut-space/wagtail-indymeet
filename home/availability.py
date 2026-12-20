@@ -11,14 +11,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from accounts.models import UserAvailability
+from availability.models import UserAvailability
+from availability.slots import (
+    FLOAT_COMPARISON_THRESHOLD,
+    HOURS_PER_WEEK,
+    SLOT_INCREMENT,
+    Slot,
+)
 from home.models import Session, SessionMembership, Team
-from home.slots import FLOAT_COMPARISON_THRESHOLD, HOURS_PER_WEEK, SLOT_INCREMENT, Slot
 
 if TYPE_CHECKING:
     from accounts.models import CustomUser
 
-# Slot conversion and formatting is the Slot class's job (see home.slots); this
+# Slot conversion and formatting is the Slot class's job (see availability.slots); this
 # module only aggregates slots across users.
 __all__ = [
     "AvailabilityWindow",

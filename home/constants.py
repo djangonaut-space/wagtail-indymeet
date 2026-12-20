@@ -10,8 +10,6 @@ ROLES = frozenset({DJANGONAUT, CAPTAIN, NAVIGATOR, ORGANIZER})
 # URL slugs for the roles whose selection results are sent from the admin.
 OFFICER_ROLE_SLUGS = {role.lower(): role for role in (CAPTAIN, NAVIGATOR)}
 
-DEFAULT_AVAILABILITY_TIMEZONE = "UTC"
-
 SURVEY_FIELD_VALIDATORS = {
     "max_length": {"email": 250, "text": 700, "text_area": 700, "url": 250},
     "min_length": {"text_area": 1, "text": 1},

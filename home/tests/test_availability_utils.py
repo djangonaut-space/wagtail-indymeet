@@ -3,12 +3,13 @@
 from django.test import TestCase
 import time_machine
 
-from accounts.factories import UserAvailabilityFactory, UserFactory
+from accounts.factories import UserFactory
+from availability.factories import UserAvailabilityFactory
+from availability.slots import Slot
 from tests.timezones import (
     CENTRAL_EUROPEAN_TIMEZONE,
     US_EASTERN_TIMEZONE,
 )
-from home.slots import Slot
 from home.availability import (
     calculate_overlap,
     calculate_team_overlap,

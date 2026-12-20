@@ -1,6 +1,7 @@
 """Tests for user availability functionality."""
 
 import json
+import time
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -8,9 +9,10 @@ from django.db import IntegrityError
 from django.test import TestCase
 from django.urls import reverse
 
-from accounts.forms import UserAvailabilityForm
-from accounts.models import UserAvailability
-from home.slots import Slot
+from availability.admin import UserAvailabilityAdmin
+from availability.forms import UserAvailabilityForm
+from availability.models import UserAvailability
+from availability.slots import Slot
 from tests.timezones import (
     CENTRAL_EUROPEAN_TIMEZONE,
     DEFAULT_TIMEZONE,
@@ -381,7 +383,7 @@ class TestUserAvailabilityAdmin:
         """Test that the admin list view displays correctly."""
         user, availability = user_with_availability
         client.force_login(admin_user)
-        url = reverse("admin:accounts_useravailability_changelist")
+        url = reverse("admin:availability_useravailability_changelist")
         response = client.get(url)
 
         assert response.status_code == 200
@@ -396,7 +398,7 @@ class TestUserAvailabilityAdmin:
         """Test searching for users in the admin."""
         user, availability = user_with_availability
         client.force_login(admin_user)
-        url = reverse("admin:accounts_useravailability_changelist")
+        url = reverse("admin:availability_useravailability_changelist")
         response = client.get(url, {"q": user.username})
 
         assert response.status_code == 200
@@ -409,7 +411,9 @@ class TestUserAvailabilityAdmin:
         """Test the admin change view."""
         user, availability = user_with_availability
         client.force_login(admin_user)
-        url = reverse("admin:accounts_useravailability_change", args=[availability.pk])
+        url = reverse(
+            "admin:availability_useravailability_change", args=[availability.pk]
+        )
         response = client.get(url)
 
         assert response.status_code == 200
@@ -419,8 +423,6 @@ class TestUserAvailabilityAdmin:
 
     def test_slot_count_display(self, user_with_availability):
         """Test the slot_count admin display method."""
-        from accounts.admin import UserAvailabilityAdmin
-
         user, availability = user_with_availability
         admin_instance = UserAvailabilityAdmin(UserAvailability, None)
         slot_count = admin_instance.slot_count(availability)
@@ -481,8 +483,6 @@ class TestUpdateAvailabilityViewEdgeCases:
 
     def test_multiple_updates_change_timestamp(self, client, user):
         """Test that multiple updates change the updated_at timestamp."""
-        import time
-
         client.force_login(user)
         url = reverse("availability")
 

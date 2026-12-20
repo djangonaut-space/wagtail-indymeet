@@ -3,7 +3,7 @@
 import time_machine
 
 from home import constants
-from home.slots import Slot
+from availability.slots import Slot
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone as dt_timezone
@@ -13,7 +13,8 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import TestCase
 from django.utils import timezone
 
-from accounts.factories import UserAvailabilityFactory, UserFactory
+from accounts.factories import UserFactory
+from availability.factories import UserAvailabilityFactory
 from home.factories import (
     AnnouncementFactory,
     EventFactory,

@@ -3,7 +3,6 @@ from django.urls import path
 
 from .views import DeleteAccountView
 from .views import profile
-from .views import UpdateAvailabilityView
 from .views import UpdateEmailSubscriptionView
 from .views import UpdateTimezoneView
 from .views import UpdateUserView
@@ -16,11 +15,6 @@ urlpatterns = [
         "email_subscriptions/",
         UpdateEmailSubscriptionView.as_view(),
         name="email_subscriptions",
-    ),
-    path(
-        "availability/",
-        UpdateAvailabilityView.as_view(),
-        name="availability",
     ),
     path(
         "profile/timezone/",

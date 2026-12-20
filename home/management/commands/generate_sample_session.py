@@ -24,7 +24,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from accounts.models import CustomUser, UserAvailability
+from accounts.models import CustomUser
+from availability.models import UserAvailability
 from home.factories import SessionFactory, TeamFactory
 from home.forms import CreateUserSurveyResponseForm, make_choices, to_field_name
 from home.models import (

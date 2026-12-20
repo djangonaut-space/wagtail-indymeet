@@ -4,7 +4,7 @@ from django.test import RequestFactory, TestCase
 
 from accounts.factories import UserFactory
 from home.availability import AvailabilityWindow
-from home.slots import Slot
+from availability.slots import Slot
 from home.templatetags.availability_tags import unavailable_members_admin_url
 
 

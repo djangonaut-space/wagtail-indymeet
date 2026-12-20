@@ -8,10 +8,10 @@ from django.contrib.auth.decorators import login_required
 from django.shortcuts import render
 
 from accounts.models import CustomUser
-from home import constants
+from availability.constants import DEFAULT_AVAILABILITY_TIMEZONE
 from home.availability import get_user_slots
 from home.models import Session, SessionMembership
-from home.slots import Slot
+from availability.slots import Slot
 from home.widgets import TomSelectMultipleWidget
 
 slotAvailabilities = dict[str, list[int]]
@@ -19,7 +19,7 @@ slotAvailabilities = dict[str, list[int]]
 
 def get_user_compare_timezone(user: CustomUser) -> str:
     """Return the user's preferred timezone for comparing availability."""
-    default_timezone = constants.DEFAULT_AVAILABILITY_TIMEZONE
+    default_timezone = DEFAULT_AVAILABILITY_TIMEZONE
     availability = getattr(user, "availability", None)
     timezone_name = (
         availability.slots_timezone
