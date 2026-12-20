@@ -13,6 +13,9 @@ ZOOM_CLIENT_SECRET = ""
 DISCORD_BOT_TOKEN = ""
 DISCORD_GUILD_ID = ""
 
+# A fixed, valid Fernet key so encrypted calendar fields work without env config.
+CALENDAR_TOKEN_ENCRYPTION_KEY = ["MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="]
+
 # Integrations stay off unless a test turns them on, whatever the local
 # environment configures, so tests never call the real services.
 BUTTONDOWN_API_KEY = None
@@ -21,6 +24,8 @@ CLOUDFLARE_BEARER_TOKEN = None
 CLOUDFLARE_ZONE_ID = None
 WAGTAILFRONTENDCACHE = {}
 GITHUB_TOKEN = ""
+GOOGLE_OAUTH_CLIENT_ID = ""
+GOOGLE_OAUTH_CLIENT_SECRET = ""
 
 # Tests cover the normal signup flow; load testing behavior is opted into.
 LOAD_TESTING = False

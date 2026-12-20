@@ -1,6 +1,7 @@
 from zoneinfo import available_timezones
 
 from django import forms
+from django.contrib.postgres.forms import SimpleArrayField
 
 from availability.models import UserAvailability
 from availability import constants
@@ -66,3 +67,10 @@ class UserAvailabilityForm(forms.ModelForm):
                 ]
                 instance.slots_timezone = profile_timezone
         super().__init__(*args, **kwargs)
+
+
+class CalendarImportForm(forms.Form):
+    """The grid's current, possibly unsaved, selection to check for conflicts."""
+
+    slots = SimpleArrayField(forms.FloatField(), required=False)
+    timezone = forms.ChoiceField(choices=TIMEZONE_CHOICES)

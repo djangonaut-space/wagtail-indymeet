@@ -2,6 +2,9 @@ from django.conf import settings
 from django.db import models
 from django.urls import reverse
 
+from availability.fields import EncryptedTextField
+from availability.managers import CalendarBusyPeriodManager
+from availability.providers import google
 from availability.slots import Slot
 
 
@@ -102,3 +105,89 @@ class UserAvailability(models.Model):
 
     def get_full_url(self) -> str:
         return settings.BASE_URL + self.get_absolute_url()
+
+
+class CalendarConnection(models.Model):
+    """
+    A user's connection to a Google Calendar account used to derive busy times.
+
+    A user can connect more than one Google account; each connection is
+    identified by its ``account_label`` (the Google email). OAuth tokens are
+    encrypted at rest.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="calendar_connections",
+    )
+
+    # Human-readable identity of the connected account (e.g. Google email),
+    # shown in the UI so users can tell which account is linked.
+    account_label = models.CharField(max_length=254, blank=True, default="")
+
+    # --- OAuth credentials (Google) ---
+    refresh_token = EncryptedTextField(blank=True, default="")
+    scopes = models.TextField(
+        blank=True, default="", help_text="Space-separated scopes the user granted."
+    )
+
+    # --- Sync metadata ---
+    # ``last_synced_at`` is the last *successful* sync; the rest add observability.
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_sync_attempted_at = models.DateTimeField(null=True, blank=True)
+    # How far into the future the cached busy periods currently reach.
+    synced_until = models.DateTimeField(null=True, blank=True)
+    # Empty string means the connection is healthy.
+    last_sync_error = models.TextField(blank=True, default="")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Calendar Connection"
+        verbose_name_plural = "Calendar Connections"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "account_label"],
+                name="unique_user_calendar_account",
+            )
+        ]
+
+    def __str__(self) -> str:
+        label = self.account_label or "Google Calendar"
+        return f"{self.user}'s {label} connection"
+
+    @property
+    def is_fully_set_up(self) -> bool:
+        """Whether we can read the user's busy times.
+
+        Google lets people decline individual permissions and still connect.
+        """
+        return bool(self.refresh_token) and google.FREEBUSY_SCOPE in self.scopes.split()
+
+
+class CalendarBusyPeriod(models.Model):
+    """A concrete busy interval cached from a connected calendar."""
+
+    connection = models.ForeignKey(
+        CalendarConnection,
+        on_delete=models.CASCADE,
+        related_name="busy_periods",
+    )
+    start = models.DateTimeField()
+    end = models.DateTimeField()
+
+    objects = CalendarBusyPeriodManager()
+
+    class Meta:
+        verbose_name = "Calendar Busy Period"
+        verbose_name_plural = "Calendar Busy Periods"
+        ordering = ["start"]
+        indexes = [
+            models.Index(fields=["connection", "start"]),
+            models.Index(fields=["connection", "end"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.connection} busy {self.start:%Y-%m-%d %H:%M} - {self.end:%H:%M}"

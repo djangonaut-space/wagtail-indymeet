@@ -35,6 +35,7 @@ dependencies = [
     "django-crontask",
     "weasyprint>=70.0",
     "django-environ>=0.14.0",
+    "cryptography",
     "django-allauth[mfa,socialaccount]>=65.22",
 ]
 

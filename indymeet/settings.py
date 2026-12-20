@@ -456,6 +456,13 @@ DISCORD_BOT_ROLE_ID = env.str("DISCORD_BOT_ROLE_ID", default=None)
 # GitHub API token for Djangonaut stats collection (Issue #615).
 GITHUB_TOKEN = env.str("GITHUB_TOKEN", default="")
 
+# ---------------------------------------------------------------------------
+# Calendar integrations (Google Calendar)
+# ---------------------------------------------------------------------------
+GOOGLE_OAUTH_CLIENT_ID = env.str("GOOGLE_OAUTH_CLIENT_ID", default="")
+GOOGLE_OAUTH_CLIENT_SECRET = env.str("GOOGLE_OAUTH_CLIENT_SECRET", default="")
+CALENDAR_TOKEN_ENCRYPTION_KEY = env.list("CALENDAR_TOKEN_ENCRYPTION_KEY", default=[])
+
 # When running load tests, it's helpful to remove some functionality
 # such as confirmation emails, and allauth's rate limits since the tests sign
 # up many users from one machine. An empty dict keeps allauth's defaults.
