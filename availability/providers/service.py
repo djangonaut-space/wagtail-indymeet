@@ -77,3 +77,11 @@ def connection_busy_slots(connection: CalendarConnection) -> set[float]:
     periods = connection.busy_periods.overlapping(window_start, window_end)
     intervals = [(period.start, period.end) for period in periods]
     return intervals_to_slots(intervals, week_start, window_start)
+
+
+def prune_busy_periods() -> int:
+    """Delete cached busy periods ending more than :data:`RETENTION` ago."""
+    deleted, _ = CalendarBusyPeriod.objects.ending_before(
+        timezone.now() - RETENTION
+    ).delete()
+    return deleted
