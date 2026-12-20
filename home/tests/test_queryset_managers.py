@@ -195,6 +195,29 @@ class UserSurveyResponseQuerySetTestCase(TestCase):
         self.assertEqual(qs.count(), 1)
         self.assertEqual(qs.first(), response1)
 
+    def test_applications_for_session(self):
+        """Only responses to the session's application survey are included."""
+        application = UserSurveyResponseFactory(user=self.user1, survey=self.survey)
+        UserSurveyResponseFactory(user=self.user2, survey=self.previous_survey)
+        other_session = SessionFactory()
+        other_session.application_survey = SurveyFactory(session=other_session)
+        other_session.save()
+        UserSurveyResponseFactory(
+            user=self.user3, survey=other_session.application_survey
+        )
+
+        qs = UserSurveyResponse.objects.applications_for_session(self.session)
+
+        self.assertQuerySetEqual(qs, [application])
+
+    def test_applications_for_session_without_application_survey(self):
+        """A session without an application survey has no applications."""
+        UserSurveyResponseFactory(user=self.user2, survey=self.previous_survey)
+
+        qs = UserSurveyResponse.objects.applications_for_session(SessionFactory())
+
+        self.assertFalse(qs.exists())
+
     def test_with_previous_application_stats(self):
         """Test annotation with previous application statistics."""
         # Create previous sessions with application surveys
@@ -934,6 +957,24 @@ class SessionMembershipQuerySetTestCase(TestCase):
 
         self.assertEqual(qs.count(), 1)
         self.assertEqual(qs.first(), membership1)
+
+    def test_non_djangonauts(self):
+        """non_djangonauts() keeps every role except Djangonaut."""
+        SessionMembershipFactory.create(
+            user=self.djangonaut_user, session=self.session, role=constants.DJANGONAUT
+        )
+        volunteers = [
+            SessionMembershipFactory.create(user=user, session=self.session, role=role)
+            for user, role in [
+                (self.captain_user, constants.CAPTAIN),
+                (self.navigator_user, constants.NAVIGATOR),
+                (self.organizer_user, constants.ORGANIZER),
+            ]
+        ]
+
+        qs = SessionMembership.objects.non_djangonauts()
+
+        self.assertQuerySetEqual(qs, volunteers, ordered=False)
 
     def test_for_team(self):
         """Test for_team() filters memberships for a specific team."""

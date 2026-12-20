@@ -864,9 +864,9 @@ class BaseTeamForm(forms.Form):
     def _validate_session_applicants(self, user_ids: list[int]) -> None:
         """Require every user to be a Djangonaut applicant of this session."""
         applicant_ids = set(
-            UserSurveyResponse.objects.filter(
-                survey_id=self.session.application_survey_id, user_id__in=user_ids
-            ).values_list("user_id", flat=True)
+            UserSurveyResponse.objects.applications_for_session(self.session)
+            .filter(user_id__in=user_ids)
+            .values_list("user_id", flat=True)
         )
         non_applicant_ids = sorted(set(user_ids) - applicant_ids)
         if non_applicant_ids:
@@ -876,17 +876,17 @@ class BaseTeamForm(forms.Form):
                 params={"ids": ", ".join(map(str, non_applicant_ids))},
             )
 
-        staff_ids = sorted(
+        volunteer_ids = sorted(
             SessionMembership.objects.for_session(self.session)
+            .non_djangonauts()
             .filter(user_id__in=user_ids)
-            .exclude(role=constants.DJANGONAUT)
             .values_list("user_id", flat=True)
         )
-        if staff_ids:
+        if volunteer_ids:
             raise forms.ValidationError(
                 _("These users hold a non-Djangonaut role in this session: %(ids)s"),
                 code="non_djangonaut_role",
-                params={"ids": ", ".join(map(str, staff_ids))},
+                params={"ids": ", ".join(map(str, volunteer_ids))},
             )
 
     def get_selected_users(self) -> list[CustomUser]:
