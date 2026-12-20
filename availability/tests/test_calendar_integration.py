@@ -200,6 +200,60 @@ def test_fetch_account_email_blank_on_network_error():
     assert google.fetch_account_email("tok") == ""
 
 
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="client-id",
+    GOOGLE_OAUTH_CLIENT_SECRET="secret",
+)
+def test_webhooks_enabled_true_when_flag_set_and_configured():
+    assert google.webhooks_enabled() is True
+
+
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="",
+    GOOGLE_OAUTH_CLIENT_SECRET="",
+)
+def test_webhooks_enabled_false_when_not_configured():
+    assert google.webhooks_enabled() is False
+
+
+@override_settings(GOOGLE_CALENDAR_WEBHOOK_ENABLED=False)
+def test_webhooks_enabled_false_when_flag_disabled():
+    assert google.webhooks_enabled() is False
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_events_permission_is_only_requested_for_webhooks(settings, enabled):
+    settings.GOOGLE_OAUTH_CLIENT_ID = "client-id"
+    settings.GOOGLE_OAUTH_CLIENT_SECRET = "secret"
+    settings.GOOGLE_CALENDAR_WEBHOOK_ENABLED = enabled
+    url = google.build_authorization_url("state", "https://example.test/cb")
+    assert ("calendar.events.readonly" in url) is enabled
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("scopes", "enabled", "offered"),
+    [
+        (google.FREEBUSY_SCOPE, True, True),
+        (google.FREEBUSY_SCOPE, False, False),
+        (f"{google.FREEBUSY_SCOPE} {google.EVENTS_SCOPE}", True, False),
+    ],
+)
+def test_page_offers_live_updates(client, settings, scopes, enabled, offered):
+    settings.GOOGLE_OAUTH_CLIENT_ID = "client-id"
+    settings.GOOGLE_OAUTH_CLIENT_SECRET = "secret"
+    settings.GOOGLE_CALENDAR_WEBHOOK_ENABLED = enabled
+    connection = CalendarConnectionFactory.create(scopes=scopes)
+    client.force_login(connection.user)
+
+    content = client.get(reverse("availability")).content.decode()
+
+    assert ("Turn on live updates" in content) is offered
+    assert "Not fully set up" not in content
+
+
 @pytest.mark.django_db
 def test_refresh_access_token_requires_refresh_token():
     conn = CalendarConnectionFactory.create(refresh_token="")
@@ -229,6 +283,47 @@ def test_get_busy_intervals_raises_on_freebusy_error():
         google.GoogleCalendarProvider(conn).get_busy_intervals(
             datetime(2026, 7, 8, tzinfo=UTC), datetime(2026, 7, 12, tzinfo=UTC)
         )
+
+
+@pytest.mark.django_db
+@rsps.activate
+def test_watch_events_registers_channel():
+    conn = CalendarConnectionFactory.create()
+    _allow_token_refresh()
+    rsps.add(
+        rsps.POST,
+        google.EVENTS_WATCH_URL,
+        json={"resourceId": "res-1", "expiration": "1783728000000"},
+    )
+    result = google.GoogleCalendarProvider(conn).watch_events(
+        "chan-1", "https://example.test/webhook", "chan-token", 3600
+    )
+    assert result == {
+        "resource_id": "res-1",
+        "expiration": datetime.fromtimestamp(1783728000, tz=UTC),
+    }
+
+
+@pytest.mark.django_db
+@rsps.activate
+def test_watch_events_raises_on_error():
+    conn = CalendarConnectionFactory.create()
+    _allow_token_refresh()
+    rsps.add(rsps.POST, google.EVENTS_WATCH_URL, status=403)
+    with pytest.raises(CalendarSyncError):
+        google.GoogleCalendarProvider(conn).watch_events(
+            "chan-1", "https://example.test/webhook", "chan-token", 3600
+        )
+
+
+@pytest.mark.django_db
+@rsps.activate
+def test_stop_channel_raises_on_error():
+    conn = CalendarConnectionFactory.create()
+    _allow_token_refresh()
+    rsps.add(rsps.POST, google.CHANNELS_STOP_URL, status=403)
+    with pytest.raises(CalendarSyncError):
+        google.GoogleCalendarProvider(conn).stop_channel("chan-1", "res-1")
 
 
 # --------------------------------------------------------------------------- #
@@ -334,6 +429,159 @@ def test_connection_busy_slots_reads_db_without_provider(mocker):
 
     assert service.connection_busy_slots(conn) == {86.0, 86.5}
     get_provider.assert_not_called()
+
+
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="client-id",
+    GOOGLE_OAUTH_CLIENT_SECRET="secret",
+    BASE_URL="https://example.test",
+)
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+def test_sync_connection_registers_webhook_channel_when_enabled(mocker):
+    conn = CalendarConnectionFactory.create()
+    provider = mocker.Mock()
+    provider.get_busy_intervals.return_value = []
+    provider.watch_events.return_value = {
+        "resource_id": "res-1",
+        "expiration": datetime(2026, 7, 15, tzinfo=UTC),
+    }
+    mocker.patch.object(service, "get_provider", return_value=provider)
+
+    service.sync_connection(conn)
+
+    provider.watch_events.assert_called_once()
+    conn.refresh_from_db()
+    assert conn.webhook_channel_id
+    assert conn.webhook_resource_id == "res-1"
+    assert conn.webhook_channel_token  # shared secret persisted
+    assert conn.webhook_expires_at == datetime(2026, 7, 15, tzinfo=UTC)
+
+
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+def test_sync_connection_skips_webhook_when_disabled(mocker):
+    conn = CalendarConnectionFactory.create()
+    provider = mocker.Mock()
+    provider.get_busy_intervals.return_value = []
+    mocker.patch.object(service, "get_provider", return_value=provider)
+
+    service.sync_connection(conn)
+
+    provider.watch_events.assert_not_called()
+
+
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="client-id",
+    GOOGLE_OAUTH_CLIENT_SECRET="secret",
+)
+@pytest.mark.django_db
+@rsps.activate
+def test_sync_connection_without_events_permission_skips_webhook():
+    conn = CalendarConnectionFactory.create(scopes=google.FREEBUSY_SCOPE)
+    _allow_token_refresh()
+    rsps.add(
+        rsps.POST, google.FREEBUSY_URL, json={"calendars": {"primary": {"busy": []}}}
+    )
+
+    service.sync_connection(conn)
+
+    assert conn.is_fully_set_up
+    assert not conn.has_live_updates
+    assert conn.last_synced_at is not None
+    assert [call.request.url for call in rsps.calls] == [
+        google.TOKEN_URL,
+        google.FREEBUSY_URL,
+    ]
+
+
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="client-id",
+    GOOGLE_OAUTH_CLIENT_SECRET="secret",
+    BASE_URL="https://example.test",
+)
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+@rsps.activate
+def test_sync_connection_skips_renewal_when_channel_still_valid():
+    conn = CalendarConnectionFactory.create(
+        webhook_channel_id="chan-1",
+        webhook_resource_id="res-1",
+        webhook_expires_at=datetime(
+            2026, 8, 1, tzinfo=UTC
+        ),  # well beyond renewal window
+    )
+    _allow_token_refresh()
+    rsps.add(
+        rsps.POST, google.FREEBUSY_URL, json={"calendars": {"primary": {"busy": []}}}
+    )
+
+    service.sync_connection(conn)
+
+    assert [call.request.url for call in rsps.calls] == [
+        google.TOKEN_URL,
+        google.FREEBUSY_URL,
+    ]
+
+
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="client-id",
+    GOOGLE_OAUTH_CLIENT_SECRET="secret",
+    BASE_URL="https://example.test",
+)
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+@rsps.activate
+def test_sync_connection_renews_expiring_channel_despite_stop_failure():
+    conn = CalendarConnectionFactory.create(
+        webhook_channel_id="old-chan",
+        webhook_resource_id="old-res",
+        webhook_expires_at=datetime(2026, 7, 8, 18, 0, tzinfo=UTC),  # expires in 6h
+    )
+    _allow_token_refresh()
+    rsps.add(
+        rsps.POST, google.FREEBUSY_URL, json={"calendars": {"primary": {"busy": []}}}
+    )
+    rsps.add(rsps.POST, google.CHANNELS_STOP_URL, status=403)  # tolerated, not fatal
+    rsps.add(
+        rsps.POST,
+        google.EVENTS_WATCH_URL,
+        json={"resourceId": "new-res", "expiration": "1783728000000"},
+    )
+
+    service.sync_connection(conn)
+
+    conn.refresh_from_db()
+    assert conn.webhook_channel_id != "old-chan"
+    assert conn.webhook_resource_id == "new-res"
+
+
+@override_settings(
+    GOOGLE_CALENDAR_WEBHOOK_ENABLED=True,
+    GOOGLE_OAUTH_CLIENT_ID="client-id",
+    GOOGLE_OAUTH_CLIENT_SECRET="secret",
+    BASE_URL="https://example.test",
+)
+@time_machine.travel("2026-07-08 12:00:00", tick=False)
+@pytest.mark.django_db
+@rsps.activate
+def test_sync_connection_succeeds_when_webhook_registration_fails():
+    conn = CalendarConnectionFactory.create()
+    _allow_token_refresh()
+    rsps.add(
+        rsps.POST, google.FREEBUSY_URL, json={"calendars": {"primary": {"busy": []}}}
+    )
+    rsps.add(rsps.POST, google.EVENTS_WATCH_URL, status=403)
+
+    service.sync_connection(conn)  # does not raise
+
+    conn.refresh_from_db()
+    assert conn.last_synced_at is not None
+    assert conn.webhook_channel_id == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -670,18 +918,69 @@ def test_import_without_connection_reports_error(client):
 
 
 # --------------------------------------------------------------------------- #
-# Connection cleanup + polling command
+# Webhook + channel lifecycle + polling command
 # --------------------------------------------------------------------------- #
 @pytest.mark.django_db
-def test_disconnect_revokes_google_access(client, mocker):
+def test_webhook_enqueues_sync_for_valid_channel(client, mocker):
+    conn = CalendarConnectionFactory.create(
+        webhook_channel_id="chan-1", webhook_channel_token="tok-1"
+    )
+    task = mocker.patch("availability.views.sync_calendar_connection")
+
+    response = client.post(
+        reverse("google_calendar_webhook"),
+        HTTP_X_GOOG_CHANNEL_ID="chan-1",
+        HTTP_X_GOOG_CHANNEL_TOKEN="tok-1",
+        HTTP_X_GOOG_RESOURCE_STATE="exists",
+    )
+    assert response.status_code == 200
+    task.enqueue.assert_called_once_with(conn.pk)
+
+
+@pytest.mark.django_db
+def test_webhook_ignores_bad_token(client, mocker):
+    CalendarConnectionFactory.create(
+        webhook_channel_id="chan-1", webhook_channel_token="tok-1"
+    )
+    task = mocker.patch("availability.views.sync_calendar_connection")
+
+    response = client.post(
+        reverse("google_calendar_webhook"),
+        HTTP_X_GOOG_CHANNEL_ID="chan-1",
+        HTTP_X_GOOG_CHANNEL_TOKEN="wrong",
+        HTTP_X_GOOG_RESOURCE_STATE="exists",
+    )
+    assert response.status_code == 200
+    task.enqueue.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_webhook_ignores_unknown_channel(client, mocker):
+    task = mocker.patch("availability.views.sync_calendar_connection")
+
+    response = client.post(
+        reverse("google_calendar_webhook"),
+        HTTP_X_GOOG_CHANNEL_ID="does-not-exist",
+        HTTP_X_GOOG_CHANNEL_TOKEN="whatever",
+        HTTP_X_GOOG_RESOURCE_STATE="exists",
+    )
+    assert response.status_code == 200
+    task.enqueue.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_disconnect_stops_webhook_channel(client, mocker):
     user = UserFactory.create()
-    conn = CalendarConnectionFactory.create(user=user)
+    conn = CalendarConnectionFactory.create(
+        user=user, webhook_channel_id="chan-1", webhook_resource_id="res-1"
+    )
     provider = mocker.Mock()
     mocker.patch.object(service, "get_provider", return_value=provider)
     client.force_login(user)
 
     client.post(reverse("calendar_disconnect", args=[conn.pk]))
 
+    provider.stop_channel.assert_called_once_with("chan-1", "res-1")
     provider.revoke_access.assert_called_once_with()
     assert not CalendarConnection.objects.filter(pk=conn.pk).exists()
 
@@ -689,13 +988,19 @@ def test_disconnect_revokes_google_access(client, mocker):
 @pytest.mark.django_db
 def test_account_deletion_releases_google_connections(mocker):
     user = UserFactory.create()
-    CalendarConnectionFactory.create(user=user, account_label="a@example.com")
+    CalendarConnectionFactory.create(
+        user=user,
+        account_label="a@example.com",
+        webhook_channel_id="chan-1",
+        webhook_resource_id="res-1",
+    )
     CalendarConnectionFactory.create(user=user, account_label="b@example.com")
     provider = mocker.Mock()
     mocker.patch.object(service, "get_provider", return_value=provider)
 
     delete_user_account.call(user_id=user.pk)
 
+    provider.stop_channel.assert_called_once_with("chan-1", "res-1")
     assert provider.revoke_access.call_count == 2
     assert not CalendarConnection.objects.filter(user_id=user.pk).exists()
 
@@ -718,8 +1023,11 @@ def test_deletion_keeps_grant_shared_with_another_user(mocker):
     "error", [CalendarSyncError("gone"), requests.ConnectionError("offline")]
 )
 def test_failed_google_cleanup_does_not_block_deletion(mocker, error):
-    conn = CalendarConnectionFactory.create()
+    conn = CalendarConnectionFactory.create(
+        webhook_channel_id="chan-1", webhook_resource_id="res-1"
+    )
     provider = mocker.Mock()
+    provider.stop_channel.side_effect = error
     provider.revoke_access.side_effect = error
     mocker.patch.object(service, "get_provider", return_value=provider)
 

@@ -15,13 +15,26 @@ logger = logging.getLogger(__name__)
 def release_calendar_connection(
     sender: type[CalendarConnection], instance: CalendarConnection, **kwargs
 ) -> None:
-    """Revoke Google access before a connection is deleted.
+    """Stop the push channel and revoke Google access before a connection is deleted.
 
     Runs for cascaded deletes too, so disconnecting, deleting an account, and
-    admin deletes all leave nothing behind on the user's Google account. This is
-    best-effort: a failure must never block the deletion.
+    admin deletes all leave nothing behind on the user's Google account. The
+    channel is stopped first because it needs a token the revoke invalidates.
+    Both steps are best-effort: a failure must never block the deletion.
     """
     provider = service.get_provider(instance)
+    if instance.webhook_channel_id and instance.webhook_resource_id:
+        try:
+            provider.stop_channel(
+                instance.webhook_channel_id, instance.webhook_resource_id
+            )
+        except (CalendarSyncError, requests.RequestException):
+            logger.warning(
+                "Failed to stop calendar channel for connection %s",
+                instance.pk,
+                exc_info=True,
+            )
+
     # Google has one grant per Google account, so revoking it would also break
     # another site user's connection to the same account.
     shares_grant = bool(instance.account_label) and (

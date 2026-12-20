@@ -64,6 +64,21 @@
                         Importing looks at the times you're busy this week ({{ week }}) and deselects any conflicting availability below. Only this week's events, from today onward, are used &mdash; your recurring weekly availability is otherwise left untouched, and nothing is saved until you press Save.
                     {% endblocktranslate %}
                 </p>
+            {% else %}
+                <p class="text-sm text-gray-600 mb-3">
+                    {% blocktranslate %}
+                        Connect your Google Calendar to import your busy times for the current week and automatically deselect any conflicting availability. We only read your free/busy times &mdash; never event details.
+                    {% endblocktranslate %}
+                </p>
+            {% endif %}
+            {% if live_updates_available %}
+            <p class="text-sm text-gray-600 mb-3">
+                {% blocktranslate trimmed %}
+                    Google will also ask if we can view your events. This is optional, but it lets Google tell us when your calendar changes, so people comparing availability see your changes almost immediately instead of hours later. We never read your events' titles, guests or other details.
+                {% endblocktranslate %}
+            </p>
+            {% endif %}
+            {% if google_connections %}
                 <ul class="mb-3 space-y-2">
                     {% for connection in google_connections %}
                     <li class="flex flex-wrap gap-2 items-center text-sm">
@@ -78,6 +93,13 @@
                                 Not fully set up: we can't see when you're busy. Set it up again and allow access to your availability on Google's screen.
                             {% endblocktranslate %}
                             <a href="{% url 'google_calendar_connect' %}" class="underline">{% translate "Finish setup" %}</a>
+                        </p>
+                        {% elif live_updates_available and not connection.has_live_updates %}
+                        <p class="w-full text-gray-600">
+                            {% blocktranslate trimmed %}
+                                Connected. Your busy times update every few hours because Google can't tell us when your calendar changes.
+                            {% endblocktranslate %}
+                            <a href="{% url 'google_calendar_connect' %}" class="underline">{% translate "Turn on live updates" %}</a>
                         </p>
                         {% endif %}
                     </li>
@@ -98,11 +120,6 @@
                     </a>
                 </div>
             {% else %}
-                <p class="text-sm text-gray-600 mb-3">
-                    {% blocktranslate %}
-                        Connect your Google Calendar to import your busy times for the current week and automatically deselect any conflicting availability. We only read your free/busy times &mdash; never event details.
-                    {% endblocktranslate %}
-                </p>
                 <a href="{% url 'google_calendar_connect' %}" class="action-button inline-block">
                     {% translate "Connect Google Calendar" %}
                 </a>

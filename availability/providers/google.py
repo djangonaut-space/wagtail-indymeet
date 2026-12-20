@@ -18,9 +18,15 @@ AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy"
+EVENTS_WATCH_URL = (
+    "https://www.googleapis.com/calendar/v3/calendars/primary/events/watch"
+)
+CHANNELS_STOP_URL = "https://www.googleapis.com/calendar/v3/channels/stop"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 FREEBUSY_SCOPE = "https://www.googleapis.com/auth/calendar.freebusy"
+# events.watch doesn't accept the free/busy scope. We never read the events.
+EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly"
 SCOPES = ["openid", "email", FREEBUSY_SCOPE]
 
 
@@ -38,13 +44,23 @@ def is_configured() -> bool:
     return bool(settings.GOOGLE_OAUTH_CLIENT_ID and settings.GOOGLE_OAUTH_CLIENT_SECRET)
 
 
+def webhooks_enabled() -> bool:
+    """Whether push-notification channels should be registered."""
+    return settings.GOOGLE_CALENDAR_WEBHOOK_ENABLED and is_configured()
+
+
+def requested_scopes() -> list[str]:
+    """Scopes to ask for; the events one is only useful for push notifications."""
+    return [*SCOPES, EVENTS_SCOPE] if webhooks_enabled() else SCOPES
+
+
 def build_authorization_url(state: str, redirect_uri: str) -> str:
     """Build the Google consent-screen URL to redirect the user to."""
     params = {
         "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(SCOPES),
+        "scope": " ".join(requested_scopes()),
         "access_type": "offline",  # request a refresh token
         "prompt": "consent",  # ensure a refresh token is returned on re-auth
         "include_granted_scopes": "true",
@@ -153,6 +169,53 @@ class GoogleCalendarProvider(CalendarProvider):
         for period in primary.get("busy", []):
             intervals.append((_parse_dt(period["start"]), _parse_dt(period["end"])))
         return intervals
+
+    def watch_events(
+        self, channel_id: str, address: str, token: str, ttl_seconds: int
+    ) -> dict:
+        """Register a push-notification channel on the primary calendar's events."""
+        expiration_ms = int(
+            (timezone.now() + timedelta(seconds=ttl_seconds)).timestamp() * 1000
+        )
+        response = _request(
+            "POST",
+            EVENTS_WATCH_URL,
+            headers={"Authorization": f"Bearer {self._access_token()}"},
+            json={
+                "id": channel_id,
+                "type": "web_hook",
+                "address": address,
+                "token": token,
+                "expiration": str(expiration_ms),
+            },
+        )
+        if not response.ok:
+            raise CalendarSyncError(
+                f"Google events.watch failed ({response.status_code})."
+            )
+        payload = response.json()
+        expiration = payload.get("expiration")
+        return {
+            "resource_id": payload.get("resourceId", ""),
+            "expiration": (
+                datetime.fromtimestamp(int(expiration) / 1000, tz=dt_timezone.utc)
+                if expiration
+                else None
+            ),
+        }
+
+    def stop_channel(self, channel_id: str, resource_id: str) -> None:
+        """Stop a push-notification channel (best-effort)."""
+        response = _request(
+            "POST",
+            CHANNELS_STOP_URL,
+            headers={"Authorization": f"Bearer {self._access_token()}"},
+            json={"id": channel_id, "resourceId": resource_id},
+        )
+        if not response.ok:
+            raise CalendarSyncError(
+                f"Google channels.stop failed ({response.status_code})."
+            )
 
     def revoke_access(self) -> None:
         """Revoke the user's OAuth grant so the app drops off their Google account.

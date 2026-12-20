@@ -62,6 +62,7 @@ class CalendarConnectionAdmin(admin.ModelAdmin):
         "synced_until",
         "last_sync_error",
         "scopes",
+        "webhook_expires_at",
     )
     raw_id_fields = ("user",)
     fields = (
@@ -72,6 +73,7 @@ class CalendarConnectionAdmin(admin.ModelAdmin):
         "last_sync_attempted_at",
         "synced_until",
         "last_sync_error",
+        "webhook_expires_at",
         "created_at",
         "updated_at",
     )

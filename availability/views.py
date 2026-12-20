@@ -1,3 +1,4 @@
+import hmac
 import logging
 import secrets
 from datetime import timedelta
@@ -13,6 +14,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext as _
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.views.generic.edit import UpdateView
 
@@ -61,6 +63,7 @@ class UpdateAvailabilityView(LoginRequiredMixin, UpdateView):
             constants.DEFAULT_AVAILABILITY_TIMEZONE
         )
         context["google_configured"] = google.is_configured()
+        context["live_updates_available"] = google.webhooks_enabled()
         context["google_connections"] = list(
             self.request.user.calendar_connections.all()
         )
@@ -122,7 +125,7 @@ def google_calendar_callback(request: HttpRequest) -> HttpResponse:
     # a duplicate; a different account adds a new connection.
     defaults = {
         # OAuth lets the response omit the scopes when all of them were granted.
-        "scopes": tokens.get("scope", " ".join(google.SCOPES)),
+        "scopes": tokens.get("scope", " ".join(google.requested_scopes())),
     }
     # Google only returns a refresh token on the first consent; keep the existing
     # one if this re-auth didn't include a fresh one.
@@ -221,3 +224,29 @@ def calendar_import(request: HttpRequest) -> HttpResponse:
             "week_label": _window_label(),
         },
     )
+
+
+@csrf_exempt
+@require_POST
+def google_calendar_webhook(request: HttpRequest) -> HttpResponse:
+    """Receive Google Calendar push notifications and trigger a re-sync."""
+    channel_id = request.headers.get("X-Goog-Channel-ID", "")
+    channel_token = request.headers.get("X-Goog-Channel-Token", "")
+    resource_state = request.headers.get("X-Goog-Resource-State", "")
+
+    if not channel_id:
+        return HttpResponse(status=200)
+
+    connection = CalendarConnection.objects.filter(
+        webhook_channel_id=channel_id
+    ).first()
+    if connection is None or not hmac.compare_digest(
+        channel_token, connection.webhook_channel_token
+    ):
+        return HttpResponse(status=200)
+
+    # "sync" is Google's initial handshake; "exists" signals a real change.
+    if resource_state in {"exists", "sync"}:
+        sync_calendar_connection.enqueue(connection.pk)
+
+    return HttpResponse(status=200)

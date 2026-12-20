@@ -26,6 +26,7 @@ WAGTAILFRONTENDCACHE = {}
 GITHUB_TOKEN = ""
 GOOGLE_OAUTH_CLIENT_ID = ""
 GOOGLE_OAUTH_CLIENT_SECRET = ""
+GOOGLE_CALENDAR_WEBHOOK_ENABLED = False
 
 # Tests cover the normal signup flow; load testing behavior is opted into.
 LOAD_TESTING = False
