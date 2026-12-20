@@ -17,7 +17,7 @@ Claude Code sends a pasted bearer token, so you need one first:
 
    Use `http://localhost:8000/mcp/team-formation/` instead for local development.
 
-You only need admin access to create the token — no shell/server access required, in production or otherwise.
+Only superusers can create tokens by default. Organizers can ask one to create a token for them, or connect through ChatGPT or Claude.ai.
 
 ## Set up in ChatGPT or Claude.ai (hosted assistants)
 
@@ -29,9 +29,11 @@ https://djangonaut.space/mcp/team-formation/
 
 It will send you through a login and "allow access" page on the site itself; approve it and you're connected.
 
+If the assistant asks how to register, choose CIMD (Client ID Metadata Document). Dynamic client registration (DCR) is disabled because it can't be limited to organizers.
+
 ## Using it
 
-You need the `home.form_team` Django permission, and to be a superuser or an organizer of the specific session you're asking about — the same access the "Form Teams" admin page requires.
+You need to be staff with the `home.form_team` permission, and a superuser or an organizer of the session you're asking about — the same access the "Form Teams" admin page requires. Anyone else gets a 403.
 
 Just ask in plain language, e.g.:
 

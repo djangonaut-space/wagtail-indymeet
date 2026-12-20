@@ -12,13 +12,14 @@ import msgspec
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django_mcpz.bearer_tokens.auth import token_auth
 from django_mcpz.oauth.auth import oauth_auth
 from django_mcpz.server import MCPServer, ToolError
 
+from accounts.models import CustomUser
 from home.forms import (
     BaseTeamForm,
     BulkTeamAssignmentForm,
@@ -32,11 +33,24 @@ from home.views.team_formation import get_filtered_applicants, get_teams_with_st
 FORM_TEAM_PERMISSION = "home.form_team"
 
 
-def _bearer_token_or_oauth(request: HttpRequest) -> HttpResponse | None:
-    """Bearer token (Claude Code) or OAuth (ChatGPT, Claude.ai)."""
-    if token_auth(request) is None:
-        return None
-    return oauth_auth(request)
+def can_use_team_formation(user: CustomUser) -> bool:
+    """Whether the user could open the "Form Teams" admin page for any session."""
+    return (
+        user.is_staff
+        and user.has_perm(FORM_TEAM_PERMISSION)
+        and (user.is_superuser or Session.objects.for_admin_site(user).exists())
+    )
+
+
+def _organizer_auth(request: HttpRequest) -> HttpResponse | None:
+    """Accept a bearer token (Claude Code) or OAuth (ChatGPT, Claude.ai) from organizers."""
+    if token_auth(request) is not None:
+        rejection = oauth_auth(request)
+        if rejection is not None:
+            return rejection
+    if not can_use_team_formation(request.user):
+        return HttpResponseForbidden()
+    return None
 
 
 server = MCPServer(
@@ -59,7 +73,7 @@ server = MCPServer(
         "full response in the admin when a human needs to read it. People are "
         "identified by user ID only, never by name or email."
     ),
-    auth=_bearer_token_or_oauth,
+    auth=_organizer_auth,
 )
 
 

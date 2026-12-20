@@ -715,7 +715,7 @@ wheels = [
 
 [[package]]
 name = "django-mcpz"
-version = "1.0.2"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
@@ -723,9 +723,9 @@ dependencies = [
     { name = "django-msgspec" },
     { name = "msgspec" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/ac/577d0e9ea7934f6eee2615fa09be29039f569061f3c66ebeb44807b0863b/django_mcpz-1.0.2.tar.gz", hash = "sha256:e35c094959a52292685f24361b060b11def6377d00998e703be4abfdd2b56342", size = 35079, upload-time = "2026-09-15T23:21:05.084Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d7/af/765c145b90ec418ab7607d44eeb6d77f50c5504264bd84e6d7032c8dc498/django_mcpz-1.2.0.tar.gz", hash = "sha256:b885d927e5642ea78cd73caabff82b7d36e7f8a220cc78697a6d172dff6d018c", size = 44317, upload-time = "2026-10-26T20:48:55.73Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/35/d5488df75bfb106c3f2ea3f867965b96f4ef5d62bea5bce155eeb9fa95ec/django_mcpz-1.0.2-py3-none-any.whl", hash = "sha256:fa0b55af0ede86f2d3ac068e0bb94127a022195855140c2fee42dd0ab7a60782", size = 48964, upload-time = "2026-09-15T23:21:03.696Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/21/5a8b41e31e476a611c67e0b9a63148ba4465bbe7e6572557507c5011843a/django_mcpz-1.2.0-py3-none-any.whl", hash = "sha256:84055db2215e2025822f80f12aa86f167a7ab58f3e6fd8e8dcd9ae631469ffc0", size = 55790, upload-time = "2026-10-26T20:48:54.33Z" },
 ]
 
 [[package]]
@@ -958,7 +958,7 @@ requires-dist = [
     { name = "django-extensions" },
     { name = "django-filter", specifier = ">=26.2" },
     { name = "django-import-export" },
-    { name = "django-mcpz", specifier = ">=1.0.2" },
+    { name = "django-mcpz", specifier = ">=1.2.0" },
     { name = "django-recaptcha", specifier = ">=4" },
     { name = "django-storages" },
     { name = "django-tailwind" },

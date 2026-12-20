@@ -7,12 +7,14 @@ JSON-RPC transport.
 """
 
 import json
+from datetime import timedelta
 
 import msgspec
 from django.http import Http404
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 from django_mcpz.bearer_tokens.models import Token
+from django_mcpz.oauth.models import AccessToken, AuthorizationCode, Client
 from django_mcpz.server import (
     META_CLIENT_CAPABILITIES,
     META_PROTOCOL_VERSION,
@@ -21,6 +23,7 @@ from django_mcpz.server import (
 )
 
 from accounts.factories import UserFactory
+from accounts.models import CustomUser
 from availability.factories import UserAvailabilityFactory
 from home import constants
 from home.factories import (
@@ -43,11 +46,11 @@ from home.mcp import (
     WaitlistUsersParams,
     assign_users_to_team,
     auto_allocate_teams,
+    can_use_team_formation,
     check_availability_overlap,
     list_applicants,
     list_sessions,
     list_teams,
-    server,
     waitlist_users,
 )
 from home.models import SessionMembership, Waitlist
@@ -55,26 +58,6 @@ from home.models import SessionMembership, Waitlist
 
 def _as_dict(struct: msgspec.Struct) -> dict:
     return msgspec.to_builtins(struct)
-
-
-class ToolPermissionTests(TestCase):
-    """Every tool is gated on ``home.form_team``, like the 'Form Teams' page."""
-
-    def test_tools_require_form_team_permission(self):
-        request = RequestFactory().post("/mcp/team-formation/")
-        request.user = OrganizerFactory(with_permissions=False).user
-
-        for tool in server._tools.values():
-            with self.subTest(tool=tool.name):
-                self.assertFalse(tool.permitted(request))
-
-    def test_tools_are_permitted_with_form_team_permission(self):
-        request = RequestFactory().post("/mcp/team-formation/")
-        request.user = OrganizerFactory().user
-
-        for tool in server._tools.values():
-            with self.subTest(tool=tool.name):
-                self.assertTrue(tool.permitted(request))
 
 
 class ParamsUnknownFieldsTests(TestCase):
@@ -512,11 +495,111 @@ class AutoAllocateTeamsTests(TeamFormationMCPTestCase):
         self.assertEqual(result.allocated_count, 0)
 
 
+class CanUseTeamFormationTests(TestCase):
+    def test_staff_organizer(self):
+        user = OrganizerFactory(user__is_staff=True).user
+        self.assertTrue(can_use_team_formation(user))
+
+    def test_superuser_without_sessions(self):
+        user = UserFactory(is_staff=True, is_superuser=True)
+        self.assertTrue(can_use_team_formation(user))
+
+    def test_organizer_without_permission(self):
+        user = OrganizerFactory(user__is_staff=True, with_permissions=False).user
+        # Organizing a current session grants the permission through a group.
+        user.groups.clear()
+        self.assertFalse(can_use_team_formation(user))
+
+    def test_organizer_who_is_not_staff(self):
+        user = OrganizerFactory().user
+        user.is_staff = False
+        self.assertFalse(can_use_team_formation(user))
+
+    def test_staff_with_permission_who_organizes_nothing(self):
+        membership = OrganizerFactory(user__is_staff=True)
+        membership.role = constants.NAVIGATOR
+        membership.save()
+        self.assertFalse(can_use_team_formation(membership.user))
+
+
+class MCPOAuthViewTests(TestCase):
+    client_id = "test-client"
+    redirect_uri = "https://client.example.com/callback"
+
+    def setUp(self):
+        self.organizer = OrganizerFactory(user__is_staff=True).user
+        Client.objects.create(
+            client_id=self.client_id,
+            kind=Client.Kind.METADATA,
+            name="Test client",
+            redirect_uris=[self.redirect_uri],
+        )
+        self.url = reverse(
+            "django_mcpz_oauth:authorize",
+            query={
+                "client_id": self.client_id,
+                "redirect_uri": self.redirect_uri,
+                "response_type": "code",
+                "code_challenge": "a" * 43,
+                "code_challenge_method": "S256",
+                "resource": f"http://testserver{reverse('team_formation_mcp')}",
+            },
+        )
+
+    def test_anonymous_user_is_sent_to_log_in(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/accounts/login/", response.url)
+
+    def test_organizer_can_approve_a_client(self):
+        self.client.force_login(self.organizer)
+
+        self.assertContains(self.client.get(self.url), "Test client")
+        response = self.client.post(self.url, {"decision": "allow"})
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(f"{self.redirect_uri}?code="))
+
+    def test_other_users_are_forbidden(self):
+        self.client.force_login(UserFactory())
+
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        response = self.client.post(self.url, {"decision": "allow"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(AuthorizationCode.objects.exists())
+
+    def test_approving_requires_a_csrf_token(self):
+        client = self.client_class(enforce_csrf_checks=True)
+        client.force_login(self.organizer)
+
+        response = client.post(self.url, {"decision": "allow"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(AuthorizationCode.objects.exists())
+
+    def test_registration_is_forbidden_and_not_advertised(self):
+        response = self.client.post(
+            reverse("django_mcpz_oauth:register"),
+            {"redirect_uris": [self.redirect_uri]},
+            content_type="application/json",
+        )
+        metadata = self.client.get(
+            "/.well-known/oauth-authorization-server/mcp/oauth"
+        ).json()
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Client.objects.count(), 1)
+        self.assertNotIn("registration_endpoint", metadata)
+        self.assertTrue(metadata["client_id_metadata_document_supported"])
+
+
 class TeamFormationMCPEndToEndTests(TestCase):
     """Calls the server over HTTP the way an MCP client does."""
 
     def setUp(self):
-        organizer_membership = OrganizerFactory()
+        organizer_membership = OrganizerFactory(user__is_staff=True)
         self.organizer = organizer_membership.user
         self.session = organizer_membership.session
         self.url = reverse("team_formation_mcp")
@@ -587,12 +670,35 @@ class TeamFormationMCPEndToEndTests(TestCase):
 
         self.assertEqual(response.status_code, 401)
 
-    def test_caller_without_permission_cannot_call_tools(self):
-        user = OrganizerFactory(with_permissions=False).user
-        _token, value = Token.create(name="Claude Code", user=user)
+    def test_bearer_token_for_a_non_organizer_is_forbidden(self):
+        _token, value = Token.create(name="Claude Code", user=UserFactory())
 
         response = self._call_tool("list_sessions", {}, f"Bearer {value}")
 
-        self.assertEqual(
-            response.json()["error"]["message"], "Unknown tool: 'list_sessions'"
+        self.assertEqual(response.status_code, 403)
+
+    def _oauth_token(self, user: CustomUser) -> str:
+        _token, value = AccessToken.create(
+            lifetime=timedelta(hours=1),
+            client=Client.objects.create(
+                client_id="test-client", kind=Client.Kind.METADATA
+            ),
+            user=user,
+            resource=f"http://testserver{self.url}",
         )
+        return value
+
+    def test_oauth_token_for_an_organizer_is_accepted(self):
+        value = self._oauth_token(self.organizer)
+
+        response = self._call_tool("list_sessions", {}, f"Bearer {value}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["result"]["isError"])
+
+    def test_oauth_token_for_a_non_organizer_is_forbidden(self):
+        value = self._oauth_token(UserFactory())
+
+        response = self._call_tool("list_sessions", {}, f"Bearer {value}")
+
+        self.assertEqual(response.status_code, 403)

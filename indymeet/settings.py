@@ -400,6 +400,10 @@ MFA_RECOVERY_CODES_SHOW_ONCE = True
 # it to use the admin sites. Off in local development.
 TWO_FACTOR_REQUIRED_FOR_STAFF = not DEBUG
 
+# Stops advertising client registration, which home.views.mcp_oauth refuses.
+# Clients identify themselves with a metadata document URL instead.
+MCPZ_OAUTH_DYNAMIC_REGISTRATION = False
+
 # GitHub sign-in is offered only when OAuth app credentials are configured.
 GITHUB_OAUTH_CLIENT_ID = env.str("GITHUB_OAUTH_CLIENT_ID", default="")
 GITHUB_OAUTH_CLIENT_SECRET = env.str("GITHUB_OAUTH_CLIENT_SECRET", default="")
