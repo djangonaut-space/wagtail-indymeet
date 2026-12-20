@@ -15,6 +15,11 @@ urlpatterns = [
         name="google_calendar_callback",
     ),
     path(
+        "calendar/google/webhook/",
+        views.google_calendar_webhook,
+        name="google_calendar_webhook",
+    ),
+    path(
         "calendar/<int:pk>/disconnect/",
         views.calendar_disconnect,
         name="calendar_disconnect",

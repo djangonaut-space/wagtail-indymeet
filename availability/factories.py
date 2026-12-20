@@ -22,4 +22,4 @@ class CalendarConnectionFactory(factory.django.DjangoModelFactory):
     user = factory.SubFactory(UserFactory)
     account_label = factory.LazyAttribute(lambda obj: f"{obj.user.email}")
     refresh_token = "test-refresh-token"
-    scopes = " ".join(google.SCOPES)
+    scopes = " ".join([*google.SCOPES, google.EVENTS_SCOPE])

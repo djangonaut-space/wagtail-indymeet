@@ -144,6 +144,16 @@ class CalendarConnection(models.Model):
     # Empty string means the connection is healthy.
     last_sync_error = models.TextField(blank=True, default="")
 
+    # --- Google push-notification (webhook) channel ---
+    # ``webhook_channel_id`` is our generated UUID, ``webhook_resource_id`` is
+    # Google's opaque id, and ``webhook_channel_token`` is a shared secret.
+    webhook_channel_id = models.CharField(
+        max_length=64, blank=True, default="", db_index=True
+    )
+    webhook_resource_id = models.CharField(max_length=255, blank=True, default="")
+    webhook_channel_token = EncryptedTextField(blank=True, default="")
+    webhook_expires_at = models.DateTimeField(null=True, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -162,6 +172,11 @@ class CalendarConnection(models.Model):
     def __str__(self) -> str:
         label = self.account_label or "Google Calendar"
         return f"{self.user}'s {label} connection"
+
+    @property
+    def has_live_updates(self) -> bool:
+        """Whether the user let Google notify us when their calendar changes."""
+        return google.EVENTS_SCOPE in self.scopes.split()
 
     @property
     def is_fully_set_up(self) -> bool:

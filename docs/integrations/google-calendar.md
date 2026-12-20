@@ -18,6 +18,17 @@ Busy times are always derived from the
 we persist only start/end intervals. The `openid`/`email` scopes are requested
 solely to label the connected account in the UI.
 
+We also request `https://www.googleapis.com/auth/calendar.events.readonly`. This
+is **not** used to read events. `events.watch` push notifications (webhooks)
+need an events scope, and `calendar.freebusy` isn't one Google accepts for them.
+The notification carries no event data; it only signals that the calendar
+changed, at which point we re-query free/busy.
+
+The scope is only requested when `GOOGLE_CALENDAR_WEBHOOK_ENABLED` is set, and
+it's optional for users. The availability page explains why we ask. Without it,
+the connection still works and stays fresh through polling + lazy refresh, and
+the page offers to turn on live updates.
+
 ## Google Cloud setup (operations)
 
 You need a Google Cloud project with an OAuth client. Manage it at
@@ -31,7 +42,8 @@ You need a Google Cloud project with an OAuth client. Manage it at
    - User type: **External**.
    - Fill in app name, support email, developer contact, the app homepage
      (`https://djangonaut.space`), and privacy-policy links.
-   - Add the scope `.../auth/calendar.freebusy` (plus `openid`, `email`).
+   - Add the scopes `.../auth/calendar.freebusy` and
+     `.../auth/calendar.events.readonly` (plus `openid`, `email`).
    - See **Verification & testing mode** below.
 4. **Create an OAuth Client ID**
    (APIs & Services → Credentials → Create credentials → OAuth client ID):
@@ -47,10 +59,20 @@ The redirect URI must match byte-for-byte, including the trailing slash. It is
 derived from `settings.BASE_URL`, so make sure `BASE_URL` is correct in each
 environment.
 
+### Domain verification (webhooks only)
+
+Push notifications require the notification URL's domain to be **verified and
+registered** for your project. If you plan to enable webhooks
+(`GOOGLE_CALENDAR_WEBHOOK_ENABLED`), verify each webhook domain
+(`djangonaut.space`, `staging.djangonaut.space`) via **Google Search Console**
+and add it under **APIs & Services → Domain verification** in the Cloud console.
+`localhost` cannot be verified, which is why webhooks stay off locally.
+
 ### Verification & testing mode
 
-`calendar.freebusy` is a **sensitive scope**. Google requires the OAuth app to
-pass **verification** before unaffiliated users can grant access:
+`calendar.freebusy` and `calendar.events.readonly` are **sensitive scopes**.
+Google requires the OAuth app to pass **verification** before unaffiliated users
+can grant access:
 
 - **Testing mode** (default): works immediately, but only for **test users you
   add manually** on the consent screen (max 100). Their consent screen shows an
@@ -73,6 +95,7 @@ button is hidden and the overlap toggle simply subtracts nothing).
 | `GOOGLE_OAUTH_CLIENT_ID` | OAuth client ID from Google Cloud Credentials |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | OAuth client secret |
 | `CALENDAR_TOKEN_ENCRYPTION_KEY` | Comma-separated Fernet keys used to encrypt stored tokens, newest first (see below) |
+| `GOOGLE_CALENDAR_WEBHOOK_ENABLED` | Set to `True` to register push-notification channels. **Opt-in per environment** — enable on staging/production once their domains are verified; leave unset in local Docker/CI (both run as `ENVIRONMENT=production` against `localhost`, where `events.watch` cannot reach us). When unset, freshness comes from polling + lazy refresh. |
 
 ### Token encryption key
 
@@ -113,6 +136,9 @@ To rotate the key without users having to reconnect:
 | `last_sync_attempted_at` | Last sync attempt (success or failure) |
 | `synced_until` | How far into the future cached busy periods reach (~30 days) |
 | `last_sync_error` | Last error message; empty ⇒ healthy |
+| `webhook_channel_id` / `webhook_resource_id` | Google push-notification channel identifiers |
+| `webhook_channel_token` | **Encrypted** shared secret verified on incoming notifications |
+| `webhook_expires_at` | When the channel expires and must be renewed |
 
 `CalendarBusyPeriod` (cached concrete busy intervals, one row per busy block):
 
@@ -121,8 +147,8 @@ To rotate the key without users having to reconnect:
 | `connection` | FK to `CalendarConnection` (CASCADE) |
 | `start` / `end` | UTC interval. **Only** start/end are stored — never event details |
 
-Encrypted credentials are intentionally excluded from the Django admin;
-sync-metadata fields are shown read-only for observability.
+Encrypted credentials and the webhook secret are intentionally excluded from the
+Django admin; sync-metadata fields are shown read-only for observability.
 
 ## How the week is chosen
 
@@ -141,8 +167,12 @@ Busy times live in `CalendarBusyPeriod` rows; reads (import, overlap) only ever
 query the database — never Google. Each sync (`service.sync_connection`) fetches
 the **next ~30 days** of free/busy, replaces the connection's stored future
 periods, and prunes anything ending more than **7 days** ago. The cache is kept
-fresh by two paths, both funnelling through the same routine:
+fresh by three paths, all funnelling through the same routine:
 
+- **Webhooks** (when enabled): Google POSTs to
+  `/accounts/availability/calendar/google/webhook/`; the view verifies the
+  channel token and enqueues a background sync. Channels are registered on
+  connect and renewed (before expiry) during any sync.
 - **Polling:** the `sync_all_calendar_connections` cron task enqueues a sync for
   every connection and prunes old data every 4 hours (see below).
 - **Lazy refresh:** loading the overlap page enqueues a background sync for any
@@ -159,7 +189,8 @@ cached data (or the user's saved availability).
 (`@cron("0 */4 * * *")`), so the `scheduler` process runs it with the other
 periodic tasks; the `django-tasks` worker then runs each per-connection sync.
 `python manage.py sync_calendars` does the same work on demand (`--dry-run` to
-preview).
+preview). Webhooks handle real-time updates; polling is the safety net that also
+renews channels and prunes data.
 
 ## User flows
 
@@ -173,15 +204,15 @@ preview).
   Nothing is saved automatically.
 - **Overlap:** Compare Availability page → tick *Subtract connected calendars* →
   the grid reloads with each connected user's busy times removed.
-- **Disconnect:** availability page → *Disconnect* → Google's OAuth grant is
-  revoked (so the app disappears from the user's
-  <https://myaccount.google.com/permissions>), and the
+- **Disconnect:** availability page → *Disconnect* → the push-notification
+  channel is stopped, Google's OAuth grant is revoked (so the app disappears
+  from the user's <https://myaccount.google.com/permissions>), and the
   `CalendarConnection` — along with its cached `CalendarBusyPeriod` rows
   (CASCADE) — is deleted.
 - **Account deletion / admin deletes:** the same cleanup lives in a
   `pre_delete` receiver (`availability/receivers.py`), so every deletion path —
   including the CASCADE from deleting a user — does it.
-- Revoking is best-effort: a Google error is logged and the deletion
+- Both cleanup steps are best-effort: a Google error is logged and the deletion
   still happens. The grant is **not** revoked while another site user's
   connection uses the same Google account, because Google has one grant per
   account and revoking it would break that connection too.
@@ -197,3 +228,4 @@ preview).
 | "Unverified app" warning | App is in testing mode; add the user as a test user or complete verification. |
 | Overlap toggle changes nothing | None of the selected users have a connected calendar, or their cache hasn't synced yet (expected). |
 | Busy times look stale | Check `last_sync_error`/`last_synced_at` in the admin. Ensure the `django-tasks` worker and the `scheduler` (crontask) are running. |
+| Webhooks never fire | `GOOGLE_CALENDAR_WEBHOOK_ENABLED` unset, domain not verified, or `BASE_URL` not publicly reachable over HTTPS. Polling/lazy refresh still keep data fresh. |

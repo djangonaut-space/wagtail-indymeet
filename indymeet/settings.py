@@ -461,6 +461,9 @@ GITHUB_TOKEN = env.str("GITHUB_TOKEN", default="")
 # ---------------------------------------------------------------------------
 GOOGLE_OAUTH_CLIENT_ID = env.str("GOOGLE_OAUTH_CLIENT_ID", default="")
 GOOGLE_OAUTH_CLIENT_SECRET = env.str("GOOGLE_OAUTH_CLIENT_SECRET", default="")
+GOOGLE_CALENDAR_WEBHOOK_ENABLED = env.bool(
+    "GOOGLE_CALENDAR_WEBHOOK_ENABLED", default=False
+)
 CALENDAR_TOKEN_ENCRYPTION_KEY = env.list("CALENDAR_TOKEN_ENCRYPTION_KEY", default=[])
 
 # When running load tests, it's helpful to remove some functionality

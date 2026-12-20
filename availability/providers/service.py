@@ -1,9 +1,13 @@
 """High-level calendar busy-time helpers used by views and background tasks."""
 
 import logging
+import secrets
+import uuid
 from datetime import datetime, timedelta
 
+from django.conf import settings
 from django.db import transaction
+from django.urls import reverse
 from django.utils import timezone
 
 from availability.models import CalendarBusyPeriod, CalendarConnection
@@ -19,6 +23,10 @@ SYNC_HORIZON = timedelta(days=30)
 RETENTION = timedelta(days=7)
 # A connection is stale (eligible for refresh) once its last sync is older than this.
 SYNC_STALE_AFTER = timedelta(hours=6)
+# Renew the webhook channel once it is within this window of expiring.
+CHANNEL_RENEW_BEFORE = timedelta(days=1)
+# Requested webhook channel lifetime; Google clamps to its max.
+WATCH_TTL_SECONDS = 7 * 24 * 60 * 60
 
 
 def get_provider(connection: CalendarConnection) -> CalendarProvider:
@@ -26,13 +34,54 @@ def get_provider(connection: CalendarConnection) -> CalendarProvider:
     return google.GoogleCalendarProvider(connection)
 
 
+def _webhook_address() -> str:
+    """Absolute URL Google POSTs push notifications to."""
+    return settings.BASE_URL + reverse("google_calendar_webhook")
+
+
+def _ensure_webhook_channel(
+    connection: CalendarConnection, provider: CalendarProvider, now: datetime
+) -> None:
+    """Register or renew the connection's push-notification channel."""
+    if not google.webhooks_enabled() or not connection.has_live_updates:
+        return
+    if (
+        connection.webhook_channel_id
+        and connection.webhook_expires_at
+        and connection.webhook_expires_at - CHANNEL_RENEW_BEFORE > now
+    ):
+        return
+
+    if connection.webhook_channel_id and connection.webhook_resource_id:
+        try:
+            provider.stop_channel(
+                connection.webhook_channel_id, connection.webhook_resource_id
+            )
+        except CalendarSyncError:
+            logger.warning(
+                "Failed to stop expiring calendar channel for connection %s",
+                connection.pk,
+                exc_info=True,
+            )
+
+    channel_id = str(uuid.uuid4())
+    token = secrets.token_urlsafe(32)
+    result = provider.watch_events(
+        channel_id, _webhook_address(), token, WATCH_TTL_SECONDS
+    )
+    connection.webhook_channel_id = channel_id
+    connection.webhook_channel_token = token
+    connection.webhook_resource_id = result["resource_id"]
+    connection.webhook_expires_at = result["expiration"]
+
+
 def sync_connection(connection: CalendarConnection) -> None:
     """Refresh a connection's cached busy periods from the provider.
 
     Fetches the next :data:`SYNC_HORIZON` of busy intervals, replaces the stored
-    future periods, prunes old ones, and records sync metadata. Raises
-    :class:`CalendarSyncError` if the busy-time fetch fails (existing periods are
-    left untouched in that case).
+    future periods, prunes old ones, (re)registers the webhook channel when
+    enabled, and records sync metadata. Raises :class:`CalendarSyncError` if the
+    busy-time fetch fails (existing periods are left untouched in that case).
     """
     now = timezone.now()
     window_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -59,6 +108,16 @@ def sync_connection(connection: CalendarConnection) -> None:
         )
         connection.busy_periods.ending_before(now - RETENTION).delete()
 
+    try:
+        _ensure_webhook_channel(connection, provider, now)
+    except CalendarSyncError:
+        logger.warning(
+            "Webhook channel registration failed for connection %s; "
+            "relying on polling/lazy refresh",
+            connection.pk,
+            exc_info=True,
+        )
+
     connection.last_synced_at = now
     connection.synced_until = window_end
     connection.last_sync_error = ""
@@ -68,6 +127,10 @@ def sync_connection(connection: CalendarConnection) -> None:
             "last_sync_attempted_at",
             "synced_until",
             "last_sync_error",
+            "webhook_channel_id",
+            "webhook_channel_token",
+            "webhook_resource_id",
+            "webhook_expires_at",
             "updated_at",
         ]
     )
