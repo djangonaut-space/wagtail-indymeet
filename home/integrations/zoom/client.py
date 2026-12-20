@@ -5,8 +5,8 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+
+from home.integrations.session import ApiSession
 
 logger = logging.getLogger(__name__)
 
@@ -19,22 +19,7 @@ class ZoomClient:
     """Low-level Zoom API client."""
 
     def __init__(self) -> None:
-        self.session = self._create_session()
-
-    def _create_session(self) -> requests.Session:
-        retry = Retry(
-            total=3,
-            backoff_factor=0.5,
-            status_forcelist=[429, 500, 502, 503, 504],
-            allowed_methods=["GET", "POST", "PATCH", "DELETE"],
-        )
-
-        adapter = HTTPAdapter(max_retries=retry)
-
-        session = requests.Session()
-        session.mount("https://", adapter)
-
-        return session
+        self.session = ApiSession()
 
     def _get_access_token(self) -> str:
         """Get OAuth token (cached)."""
@@ -50,7 +35,6 @@ class ZoomClient:
                 "account_id": settings.ZOOM_ACCOUNT_ID,
             },
             auth=(settings.ZOOM_CLIENT_ID, settings.ZOOM_CLIENT_SECRET),
-            timeout=10,
         )
 
         response.raise_for_status()
@@ -68,8 +52,6 @@ class ZoomClient:
         self, method: str, url: str, retry_auth: bool = True, **kwargs
     ) -> requests.Response:
         """Send request with automatic auth + retry."""
-        kwargs.setdefault("timeout", 10)
-
         token = self._get_access_token()
 
         headers = kwargs.pop("headers", {})

@@ -2,8 +2,8 @@ import logging
 
 import requests
 from django.conf import settings
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+
+from home.integrations.session import ApiSession
 
 logger = logging.getLogger(__name__)
 
@@ -14,23 +14,10 @@ class ButtondownClient:
     """Low-level Buttondown API client."""
 
     def __init__(self) -> None:
-        self.session = self._create_session()
-
-    def _create_session(self) -> requests.Session:
-        retry = Retry(
-            total=3,
-            backoff_factor=0.5,
-            status_forcelist=[429, 500, 502, 503, 504],
-            allowed_methods=["GET", "POST", "PATCH", "DELETE"],
-        )
-        adapter = HTTPAdapter(max_retries=retry)
-        session = requests.Session()
-        session.mount("https://", adapter)
-        return session
+        self.session = ApiSession()
 
     def _request(self, method: str, path: str, **kwargs) -> requests.Response:
         """Send an authenticated request to Buttondown."""
-        kwargs.setdefault("timeout", 10)
         headers = kwargs.pop("headers", {})
         headers["Authorization"] = f"Token {settings.BUTTONDOWN_API_KEY}"
         url = f"{BASE_URL}{path}"
