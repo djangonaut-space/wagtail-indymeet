@@ -1,13 +1,11 @@
 import factory
 from allauth.account.models import EmailAddress
-from django.conf import settings
 from django.db.models.signals import post_save
 
 from accounts.models import (
     CustomUser,
     DiscordMember,
     DiscordRole,
-    UserAvailability,
     UserProfile,
 )
 
@@ -49,15 +47,6 @@ class EmailAddressFactory(factory.django.DjangoModelFactory):
     email = factory.LazyAttribute(lambda obj: obj.user.email.lower())
     verified = True
     primary = True
-
-
-class UserAvailabilityFactory(factory.django.DjangoModelFactory):
-    class Meta:
-        model = UserAvailability
-
-    user = factory.SubFactory(UserFactory)
-    slots = []
-    slots_timezone = factory.LazyFunction(lambda: settings.TIME_ZONE)
 
 
 class DiscordRoleFactory(factory.django.DjangoModelFactory):

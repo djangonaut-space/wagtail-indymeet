@@ -7,7 +7,8 @@ from django.urls import reverse
 from django.utils import timezone
 import time_machine
 
-from accounts.factories import UserAvailabilityFactory, UserFactory
+from accounts.factories import UserFactory
+from availability.factories import UserAvailabilityFactory
 from home import constants
 from home.factories import (
     ProjectFactory,

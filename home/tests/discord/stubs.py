@@ -58,6 +58,7 @@ def stub_discord_api(
     fail_update_channels=None,
     fail_delete_channels=(),
     fail_update_members=(),
+    guild=None,
 ):
     """Register the Discord endpoints the session actions call.
 
@@ -65,13 +66,26 @@ def stub_discord_api(
     for it. Created roles/channels get sequential ids (``new-role-1``,
     ``new-channel-1``, ...). Failures are injected per channel name
     (creates), per channel id -> status code (updates), per channel id
-    (deletes), or per user id (guild-member updates).
+    (deletes), or per user id (guild-member updates). ``guild`` is the guild
+    object returned by ``GET /guilds/{id}``; invites created for a channel
+    get sequential codes (``invite-1``, ...).
     """
     # Copied per role because creating and reordering roles edits positions.
     roles = [dict(role) for role in (STANDING_GUILD_ROLES if roles is None else roles)]
-    counters = {"role": 0, "channel": 0}
+    counters = {"role": 0, "channel": 0, "invite": 0}
     channel_path = re.compile(rf"{re.escape(BASE_URL)}/channels/[^/]+$")
+    invite_path = re.compile(rf"{re.escape(BASE_URL)}/channels/[^/]+/invites$")
     member_path = re.compile(rf"{re.escape(GUILD_URL)}/members/[^/]+$")
+
+    @_endpoint(rsps.GET, GUILD_URL)
+    def get_guild(request):
+        return 200, {}, json.dumps({"id": GUILD_ID, **(guild or {})})
+
+    @_endpoint(rsps.POST, invite_path)
+    def create_invite(request):
+        counters["invite"] += 1
+        payload = json.loads(request.body)
+        return 200, {}, json.dumps({"code": f"invite-{counters['invite']}", **payload})
 
     @_endpoint(rsps.GET, f"{GUILD_URL}/roles")
     def get_roles(request):
@@ -208,6 +222,15 @@ def role_position_updates() -> list[list[dict]]:
         for call in rsps.calls
         if call.request.method == "PATCH" and _path(call).endswith("/roles")
     ]
+
+
+def invite_creations() -> dict[str, dict]:
+    """POSTed invite payloads, keyed by channel id."""
+    return {
+        _path(call).split("/")[-2]: _body(call)
+        for call in rsps.calls
+        if call.request.method == "POST" and _path(call).endswith("/invites")
+    }
 
 
 def member_role_updates() -> dict[str, dict]:

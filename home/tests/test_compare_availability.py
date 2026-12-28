@@ -9,7 +9,8 @@ from django.test import Client, TestCase
 from django.urls import reverse
 import time_machine
 
-from accounts.factories import UserAvailabilityFactory, UserFactory
+from accounts.factories import UserFactory
+from availability.factories import UserAvailabilityFactory
 from home import constants
 from home.factories import (
     OrganizerFactory,
@@ -18,7 +19,7 @@ from home.factories import (
     SessionMembershipFactory,
 )
 from home.models import SessionMembership, Team
-from home.slots import Slot
+from availability.slots import Slot
 from home.views.compare_availability import (
     CompareAvailabilityForm,
     build_grid_data,

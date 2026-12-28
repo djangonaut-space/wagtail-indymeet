@@ -7,10 +7,10 @@ from django.test import TestCase
 
 from accounts.factories import (
     DiscordMemberFactory,
-    UserAvailabilityFactory,
     UserFactory,
 )
 from accounts.models import CustomUser, DiscordMember
+from availability.factories import UserAvailabilityFactory
 from home.factories import (
     OrganizerFactory,
     ProjectFactory,

@@ -33,8 +33,9 @@ from github import GithubException
 from import_export import fields, resources
 from import_export.admin import ExportMixin
 
+from availability.overlap import AvailabilityWindow
 from home import constants
-from home.integrations.discord.service import resolve_role_mentions
+from home.integrations.discord.service import discord_enabled, resolve_role_mentions
 from home.operations import EventSyncStatus, dispatch_event_sync
 from home.services.github_stats import GitHubStatsCollector
 from home.services.survey_csv import volunteer_applications_csv
@@ -47,7 +48,7 @@ from home.templatetags.email_tags import time_is_link
 from indymeet.admin import DescriptiveSearchMixin
 
 from . import preview_email, tasks
-from .availability import AvailabilityWindow, find_best_one_hour_windows_with_roles
+from .team_availability import find_best_one_hour_windows_with_roles
 from .forms import (
     CollectStatsForm,
     SessionAddForm,
@@ -975,6 +976,7 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         "discord_capnav_channel_id",
     )
     actions = [
+        "check_readiness_action",
         "auto_allocate_teams_action",
         preview_email.rejection_email_action,
         preview_email.waitlist_email_action,
@@ -1146,6 +1148,22 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
         ]
         return custom_urls + urls
 
+    @admin.action(description="Check session readiness")
+    def check_readiness_action(self, request, queryset) -> None:
+        """List what each selected session still needs set up."""
+        for session in queryset:
+            missing = session.missing_setup()
+            if missing:
+                self.message_user(
+                    request,
+                    f"{session} is missing: {', '.join(map(str, missing))}",
+                    messages.WARNING,
+                )
+            else:
+                self.message_user(
+                    request, f"{session} is fully set up.", messages.SUCCESS
+                )
+
     @admin.action(description="Auto-allocate Djangonauts to teams")
     def auto_allocate_teams_action(self, request, queryset):
         """
@@ -1210,6 +1228,8 @@ class SessionAdmin(DescriptiveSearchMixin, admin.ModelAdmin):
 
         if change:
             return
+        if discord_enabled():
+            tasks.create_session_discord_invite.enqueue(session_id=form.instance.pk)
         for slug in form.instance.copy_base_surveys():
             self.message_user(
                 request,

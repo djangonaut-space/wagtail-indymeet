@@ -7,8 +7,8 @@ from zoneinfo import ZoneInfo
 from django.test import SimpleTestCase, TestCase
 import time_machine
 
-from accounts.factories import UserAvailabilityFactory
-from home.slots import Slot
+from availability.factories import UserAvailabilityFactory
+from availability.slots import Slot
 from tests.timezones import (
     CENTRAL_EUROPEAN_TIMEZONE,
     QUARTER_HOUR_TIMEZONE,

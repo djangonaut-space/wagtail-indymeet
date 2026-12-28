@@ -232,6 +232,30 @@ def _ensure_role(
     return role_map[key]
 
 
+def create_session_invite(session) -> str:
+    """Create the session's Discord role and a never-expiring invite granting it.
+
+    Called when a session is created, so participants joining through the
+    session's invite URL are tagged with the session's role from the start.
+    The invite points at the server's rules channel, or its system channel
+    when there are no rules, so newcomers land somewhere public. Discord caps
+    expiring invites at 7 days, so the invite never expires instead. Returns
+    the invite URL.
+    """
+    role_id = _ensure_role(session.short_name, _guild_role_map(), [])
+    guild = discord_client.get_guild(guild_id=settings.DISCORD_GUILD_ID)
+    channel_id = guild.get("rules_channel_id") or guild.get("system_channel_id")
+    if not channel_id:
+        raise ValueError(
+            "The Discord server has no rules or system channel to create the "
+            "session invite for."
+        )
+    invite = discord_client.create_channel_invite(
+        channel_id=str(channel_id), max_age=0, role_ids=[role_id]
+    )
+    return f"https://discord.gg/{invite['code']}"
+
+
 def _resolve_members(memberships) -> dict[int, MemberResolution]:
     """Resolve memberships to guild members, keyed by membership pk.
 
@@ -953,12 +977,12 @@ class DiscordSessionTeardown(_DiscordSessionAction):
         """Grant session/alumni roles and strip active program roles guild-wide.
 
         One PATCH per affected member replaces their full role set: current
-        roles, plus the session-title and alumni roles their membership earns,
+        roles, plus the session and alumni roles their membership earns,
         minus the four active program roles. Guild members outside the session
         who still hold an active role get the subtraction-only update.
         """
         session_role_id = _ensure_role(
-            self.session.title, self.role_map, self.report.roles_created
+            self.session.short_name, self.role_map, self.report.roles_created
         )
         past_role_ids = {
             membership_role: _ensure_role(

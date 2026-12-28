@@ -8,8 +8,10 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 import time_machine
 
-from accounts.factories import UserAvailabilityFactory, UserFactory
-from accounts.models import CustomUser, UserAvailability
+from accounts.factories import UserFactory
+from availability.factories import UserAvailabilityFactory
+from accounts.models import CustomUser
+from availability.models import UserAvailability
 from home import constants
 from home.admin import SessionAdmin
 from home.factories import (

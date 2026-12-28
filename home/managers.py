@@ -19,8 +19,10 @@ from django.db.models.functions import Coalesce
 from django.db.models.query import QuerySet
 from django.utils import timezone
 
+from availability.models import UserAvailability
+from availability.overlap import get_user_slots
+from availability.slots import Slot
 from home import constants
-from home.slots import Slot
 
 
 class UserQuestionResponseQuerySet(QuerySet):
@@ -382,8 +384,6 @@ class UserSurveyResponseQuerySet(QuerySet):
         Adds:
         - annotated_has_availability: Boolean indicating if user has availability
         """
-        from accounts.models import UserAvailability
-
         # Check for users with availability records that have non-empty slots
         # Using slots != '[]' to match PostgreSQL JSONB empty array
         has_availability_subquery = UserAvailability.objects.filter(
@@ -466,8 +466,6 @@ class UserSurveyResponseQuerySet(QuerySet):
         if not slots:
             return self.none()
 
-        from accounts.models import UserAvailability
-
         target_slots = set(slots)
         candidate_user_ids = self.order_by().values("user_id").distinct()
         availability_rows = (
@@ -494,8 +492,6 @@ class UserSurveyResponseQuerySet(QuerySet):
         Args:
             team: Team instance whose navigators to check overlap with
         """
-
-        from home.availability import get_user_slots
         from home.models import SessionMembership
 
         navigator_memberships = (
@@ -520,7 +516,6 @@ class UserSurveyResponseQuerySet(QuerySet):
             team: Team instance whose captain to check overlap with
         """
 
-        from home.availability import get_user_slots
         from home.models import SessionMembership
 
         captain_memberships = (

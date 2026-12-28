@@ -25,6 +25,8 @@ from accounts.fields import GitHubUsernameField
 from accounts.models import CustomUser
 from accounts.models import DiscordMember
 from accounts.models import UserProfile
+from availability.formatting import format_slots_as_ranges
+from availability.overlap import calculate_overlap
 from home import constants
 from home.models import (
     Interview,
@@ -42,11 +44,6 @@ from home.models import TypeField
 from home.models import UserQuestionResponse
 from home.models import UserSurveyResponse
 from home.fields import PreferenceField
-from home.availability import (
-    calculate_overlap,
-    calculate_team_overlap,
-    format_slots_as_ranges,
-)
 from home.services.survey_csv import single_scorer_csv, survey_responses_csv
 from home.validators import RatingValidator
 from home.widgets import CheckboxSelectMultipleSurvey
@@ -1161,12 +1158,25 @@ class SendSessionResultsForm(forms.Form):
     )
 
 
+DEFAULT_SESSION_DESCRIPTION = (
+    "This is an 8-week group mentoring program where individuals will work "
+    "self-paced in a semi-structured learning environment.\n\n"
+    "This program places an emphasis on group-learning, sustainability and "
+    "longevity. Djangonauts are members of the community who wish to level up "
+    "their current Django code contributions and potentially take on leadership "
+    "roles in Django in the future. 🦄\n\n"
+    "This iteration will include multiple Navigators helping people with the "
+    "core Django library and several third-party packages."
+)
+
+
 class SessionAddForm(forms.ModelForm):
     """Admin form for creating a session with only the fields needed up front.
 
     The slug comes from the title. The application surveys and organizer
     memberships are created when the session is saved, and the rest is filled
-    in on the change page as the session gets closer.
+    in on the change page as the session gets closer. The "Check session
+    readiness" admin action lists what's left.
     """
 
     class Meta:
@@ -1181,9 +1191,11 @@ class SessionAddForm(forms.ModelForm):
             "application_start_date",
             "application_end_date",
             "available_projects",
-            "discord_invite_url",
-            "feedback_form_url",
         )
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.fields["description"].initial = DEFAULT_SESSION_DESCRIPTION
 
     def clean(self) -> dict:
         cleaned_data = super().clean()

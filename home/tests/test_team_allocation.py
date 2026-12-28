@@ -7,7 +7,8 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 import time_machine
 
-from accounts.factories import UserAvailabilityFactory, UserFactory
+from accounts.factories import UserFactory
+from availability.factories import UserAvailabilityFactory
 from home import constants
 from home.factories import ProjectFactory, TeamFactory
 from home.models import (
@@ -20,7 +21,7 @@ from home.models import (
     UserSurveyResponse,
 )
 from tests.timezones import CENTRAL_EUROPEAN_TIMEZONE, US_EASTERN_TIMEZONE
-from home.slots import Slot
+from availability.slots import Slot
 from home.team_allocation import (
     AllocationCandidate,
     AllocationState,

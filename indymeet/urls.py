@@ -20,6 +20,7 @@ urlpatterns = [
     path("admin/login/", secure_admin_login(WagtailLoginView.as_view())),
     path("admin/", include(wagtailadmin_urls)),
     path("documents/", include(wagtaildocs_urls)),
+    path("accounts/availability/", include("availability.urls")),
     path("accounts/", include("accounts.urls"), name="accounts"),
     path("", include("home.urls")),
     path("", include("puput.urls")),

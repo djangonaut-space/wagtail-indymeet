@@ -13,10 +13,15 @@ django_playwright := "docker compose exec -e TEST_DB_TEMPLATE=" + test_db_templa
 list:
     @just --list
 
-# Start all services in the background with file watching. Pass --attached to stream logs in the foreground instead.
+# Start all services in the background, removing any orphan containers.
 [group('services')]
 up:
-    docker compose up -d
+    docker compose up -d --remove-orphans
+
+# Start all services with file watching, streaming build/sync output in the foreground.
+[group('services')]
+watch:
+    docker compose up --watch --remove-orphans
 
 # Stop all services
 [group('services')]
