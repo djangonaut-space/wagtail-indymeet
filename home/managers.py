@@ -231,6 +231,10 @@ class SessionMembershipQuerySet(QuerySet):
         """
         return self.filter(user__profile__discord_member__isnull=True)
 
+    def non_djangonauts(self) -> SessionMembershipQuerySet:
+        """Filter to every role other than Djangonaut."""
+        return self.exclude(role=constants.DJANGONAUT)
+
     def navigators(self):
         """Filter to only Navigators."""
         return self.filter(role=constants.NAVIGATOR)
@@ -335,6 +339,10 @@ class UserSurveyResponseQuerySet(QuerySet):
     def for_survey(self, survey):
         """Filter responses for a specific survey."""
         return self.filter(survey=survey)
+
+    def applications_for_session(self, session) -> UserSurveyResponseQuerySet:
+        """Filter to Djangonaut applications submitted to ``session``."""
+        return self.filter(survey__application_session=session)
 
     def with_previous_application_stats(self, current_survey):
         """
